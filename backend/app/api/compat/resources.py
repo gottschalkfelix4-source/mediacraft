@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
-from ...models import (DownloadClient, Episode, MediaFile, Movie, QueueItem, Series, iso, utcnow)
+from ...models import (DownloadClient, Episode, MediaFile, Movie, QueueItem, Season, Series, iso, utcnow)
 from ...services import library
 from .base import (_images, _quality, _languages, _slug)
 
@@ -144,7 +144,6 @@ def _meta_to_series(meta: dict) -> Series:
                monitor_new_seasons=True)
     library.apply_series_meta(None, s, meta)
     if not s.seasons:
-        from ..models import Season
         for se in meta.get("seasons") or []:
             s.seasons.append(Season(number=se["number"], monitored=False))
     return s
