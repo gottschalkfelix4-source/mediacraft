@@ -76,6 +76,14 @@ def _check_downloads(db: Session) -> dict:
                     db.delete(q)
                 continue
             prev_progress = q.progress or 0.0
+            if ci.status == "failed":
+                # the client's history only counts what it fetched before giving up (SABnzbd: a few MB) –
+                # keep the release size and the last real progress instead of "21 MB / 21 MB, 99 %"
+                q.client_status = ci.message or ci.status
+                q.updated = utcnow()
+                handle_failed(db, q, ci.message or "Download im Client fehlgeschlagen", c)
+                stats["failed"] += 1
+                continue
             q.size = ci.size or q.size
             q.size_left = ci.size_left
             q.progress = ci.progress
@@ -83,10 +91,6 @@ def _check_downloads(db: Session) -> dict:
             q.client_status = ci.message or ci.status
             q.output_path = ci.output_path
             q.updated = utcnow()
-            if ci.status == "failed":
-                handle_failed(db, q, ci.message or "Download im Client fehlgeschlagen", c)
-                stats["failed"] += 1
-                continue
             if ci.status in ("completed", "seeding") and ci.progress >= 99.9 or (ci.status == "completed" and q.protocol == "usenet"):
                 if not ci.output_path:
                     # finished, but the client hasn't reported the final folder yet (SABnzbd right after

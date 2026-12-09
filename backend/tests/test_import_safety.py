@@ -113,3 +113,34 @@ def test_completed_without_output_path_waits_instead_of_blocking(monkeypatch):
         queue.check_downloads(s)
         assert q.status == "downloading" and not q.messages
         s.rollback()
+
+
+def test_failed_usenet_job_keeps_release_size(monkeypatch):
+    """SABnzbd's history counts only what it fetched before aborting – that must not replace the release size."""
+    from app.downloadclients.base import ClientItem
+    from app.models import DownloadClient
+
+    with session_scope() as s:
+        c = DownloadClient(name="SAB-Abbruch", kind="sabnzbd", tv_category="tv", movie_category="movies",
+                           remove_failed=False)
+        s.add(c)
+        s.flush()
+        q = QueueItem(download_client_id=c.id, download_id="nzo_abort", protocol="usenet", title="Abbruch.S01E01-GRP",
+                      media_type="series", status="downloading", size=4 * 1024 ** 3, size_left=4 * 1024 ** 3,
+                      progress=0.0)
+        s.add(q)
+        s.flush()
+
+        class Fake:
+            def items(self, cats):
+                return [ClientItem(download_id="nzo_abort", title=q.title, category="tv", status="failed",
+                                   size=21 * 1024 ** 2, size_left=0, progress=99.0,
+                                   message="Abgebrochen, kann nicht fertiggestellt werden")]
+
+        monkeypatch.setattr(queue, "get_client", lambda cfg: Fake())
+        monkeypatch.setattr("app.core.scheduler.commands.enqueue", lambda *a, **k: None)
+        queue.check_downloads(s)
+        assert q.status == "failed"
+        assert q.size == 4 * 1024 ** 3 and q.size_left == 4 * 1024 ** 3 and q.progress == 0.0
+        assert "Abgebrochen" in q.messages[-1]
+        s.rollback()
