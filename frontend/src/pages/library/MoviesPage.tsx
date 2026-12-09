@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { Plus, Bookmark, BookmarkX, CheckCircle2, CircleDashed, RefreshCw, Film } from "lucide-react";
 import { useMovies, useProfiles, useCommand, useStored } from "../../hooks";
 import { Empty, ErrorBox, Loading, PageHeader, Badge } from "../../components/ui";
-import { DownloadStatus, useDownloads } from "../../components/DownloadStatus";
+import { DownloadStatus, replacesFile, UpgradeHint, useDownloads } from "../../components/DownloadStatus";
 import { Poster } from "../../components/Media";
 import { fmtDate, fmtSize, AVAILABILITY_LABELS, MOVIE_STATUS_LABELS } from "../../format";
 import { SelectAllBox, SelectionBar, useSelection } from "../../components/MassEditor";
@@ -115,7 +115,7 @@ export function MoviesPage() {
                     <td>{MOVIE_STATUS_LABELS[m.status] ?? m.status}</td>
                     <td>{profileName(m.quality_profile_id)}</td>
                     <td>{AVAILABILITY_LABELS[m.minimum_availability] ?? m.minimum_availability}</td>
-                    <td>{downloads.movies.get(m.id) ? <DownloadStatus q={downloads.movies.get(m.id)!} /> : m.file ? <Badge tone="success">{m.file.quality}</Badge> : <Badge tone={m.monitored ? "danger" : "muted"}>fehlt</Badge>}</td>
+                    <td>{downloads.movies.get(m.id) && !replacesFile(downloads.movies.get(m.id), !!m.file) ? <DownloadStatus q={downloads.movies.get(m.id)!} /> : m.file ? <span className="file-cell"><Badge tone="success">{m.file.quality}</Badge>{downloads.movies.get(m.id) && <UpgradeHint q={downloads.movies.get(m.id)!} />}</span> : <Badge tone={m.monitored ? "danger" : "muted"}>fehlt</Badge>}</td>
                     <td className="num">{m.file ? fmtSize(m.file.size) : "–"}</td>
                     <td>{fmtDate(m.added)}</td>
                   </tr>

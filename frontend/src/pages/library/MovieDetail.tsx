@@ -9,7 +9,7 @@ import { Fanart, Poster, Ratings, SourceBadges, TagList } from "../../components
 import { Modal, useConfirm } from "../../components/Modal";
 import { TagSelect } from "../../components/TagSelect";
 import { InteractiveSearch } from "../../components/InteractiveSearch";
-import { DownloadStatus, useDownloads } from "../../components/DownloadStatus";
+import { DownloadStatus, replacesFile, UpgradeHint, useDownloads } from "../../components/DownloadStatus";
 import { useToast } from "../../components/Toast";
 import { fmtDate, fmtSize, langLabel, AVAILABILITY_LABELS, MOVIE_STATUS_LABELS } from "../../format";
 import { HistoryTable } from "./HistoryTable";
@@ -86,7 +86,7 @@ export function MovieDetail() {
             {m.runtime ? <span><Clock size={14} /> {m.runtime} min</span> : null}
             {m.certification && <Badge tone="muted">{m.certification}</Badge>}
             <Badge tone={m.status === "released" ? "success" : m.status === "in_cinemas" ? "info" : "muted"}>{MOVIE_STATUS_LABELS[m.status] ?? m.status}</Badge>
-            {download ? <DownloadStatus q={download} wide /> : m.has_file ? <Badge tone="success">{m.file?.quality}</Badge> : <Badge tone={m.monitored ? "danger" : "muted"}>Datei fehlt</Badge>}
+            {download && !replacesFile(download, m.has_file) ? <DownloadStatus q={download} wide /> : m.has_file ? <><Badge tone="success">{m.file?.quality}</Badge>{download && <UpgradeHint q={download} />}</> : <Badge tone={m.monitored ? "danger" : "muted"}>Datei fehlt</Badge>}
             {m.studio && <span>{m.studio}</span>}
             {m.collection && <span>Sammlung: {m.collection}</span>}
           </div>
