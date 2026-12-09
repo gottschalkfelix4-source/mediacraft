@@ -437,6 +437,7 @@ class QueueItem(Base):
     updated: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished: Mapped[Optional[datetime]] = mapped_column(DateTime)
     stalled_since: Mapped[Optional[datetime]] = mapped_column(DateTime)  # no progress since (stall timeout)
+    held_since: Mapped[Optional[datetime]] = mapped_column(DateTime)  # finished, waiting for earlier episodes
 
 
 class History(Base):

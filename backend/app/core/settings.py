@@ -50,6 +50,8 @@ DEFAULTS: dict[str, dict] = {
         "redownload_failed": True,
         "check_interval_seconds": 60,
         "stalled_timeout_hours": 0,
+        "ordered_import": True,  # series: import nothing ahead of an earlier episode still downloading
+        "ordered_import_max_wait_hours": 24,  # import anyway after this long (0 = wait indefinitely)
     },
     "indexers": {
         "rss_interval_minutes": 15,

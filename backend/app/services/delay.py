@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from ..core import decision as dec
 from ..indexers.newznab import Release
 from ..models import DelayProfile, Movie, PendingRelease, QualityProfile, Series, iso, utcnow
+from .ordering import grab_in_order
 
 log = logging.getLogger("delay")
 
@@ -136,18 +137,25 @@ def process_pending(db: Session, force_ids: set[int] | None = None) -> dict:
         target_ids = {e for p in members for e in (p.episode_ids or [])}
         decisions = [d for d in (_evaluate(ctx, db, p, target_ids) for p in members) if d is not None]
         ranked = [d for d in prefer(decisions, profile_for(db, target.tags if target else [])) if d.approved]
-        covered: set[int] = set()
-        for d in ranked:
-            if kind == "series" and set(d.episode_ids) <= covered:
-                continue
-            try:
-                grab_decision(db, d)
-                stats["grabbed"] += 1
-                covered |= set(d.episode_ids)
-                if kind == "movie":
+        if kind == "movie":
+            for d in ranked:
+                try:
+                    grab_decision(db, d)
+                    stats["grabbed"] += 1
                     break
-            except Exception as e:
-                stats["errors"].append(f"{d.release.title}: {e}")
+                except Exception as e:
+                    stats["errors"].append(f"{d.release.title}: {e}")
+        else:
+            def take(d: dec.Decision):
+                try:
+                    grab_decision(db, d)
+                    stats["grabbed"] += 1
+                    return True
+                except Exception as exc:
+                    stats["errors"].append(f"{d.release.title}: {exc}")
+                    return None
+
+            grab_in_order(db, ranked, lambda d, claimed: set(d.episode_ids) <= claimed, take)
         for p in members:
             db.delete(p)
             stats["processed"] += 1

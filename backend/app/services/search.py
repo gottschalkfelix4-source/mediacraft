@@ -264,28 +264,34 @@ def search_episodes(db: Session, series: Series, episodes: list[Episode], manual
 
 
 def auto_search_episodes(db: Session, series: Series, episodes: list[Episode]) -> list[dict]:
-    """Grab best releases until all requested episodes are covered (season packs first if better)."""
+    """Grab best releases until all requested episodes are covered (season packs first if better).
+
+    The chosen releases go to the download client from the first episode on, so S01 is ahead of S02.
+    """
     from . import delay
     from .grab import grab_decision
+    from .ordering import grab_in_order
 
     res = search_episodes(db, series, episodes, manual=False)
-    remaining = {e.id for e in episodes}
+    wanted = {e.id for e in episodes}
     grabbed = []
     profile = delay.profile_for(db, series.tags)
-    for d in delay.prefer(res["decisions"], profile):
-        if not d.approved or not remaining:
-            continue
-        ids = set(d.episode_ids)
-        if not ids & remaining:
-            continue
-        if delay.hold(db, d, profile, series_profile(series)):
-            remaining -= ids  # nothing worse for these episodes while the better one waits
-            continue
+    quality_profile = series_profile(series)
+
+    def skip(d: dec.Decision, claimed: set[int]) -> bool:
+        return not d.approved or not set(d.episode_ids) & (wanted - claimed)
+
+    def take(d: dec.Decision):
+        if delay.hold(db, d, profile, quality_profile):
+            return True  # nothing worse for these episodes while the better one waits
         try:
             grabbed.append(grab_decision(db, d, manual=False))
-            remaining -= ids
+            return True
         except Exception as e:
             log.warning("Grab fehlgeschlagen (%s): %s", d.release.title, e)
+            return None
+
+    grab_in_order(db, delay.prefer(res["decisions"], profile), skip, take)
     return grabbed
 
 

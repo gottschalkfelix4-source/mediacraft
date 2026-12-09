@@ -45,6 +45,8 @@ export interface DownloadSettings {
   redownload_failed: boolean;
   check_interval_seconds: number;
   stalled_timeout_hours: number;
+  ordered_import: boolean;
+  ordered_import_max_wait_hours: number;
 }
 
 export interface IndexerSettings {

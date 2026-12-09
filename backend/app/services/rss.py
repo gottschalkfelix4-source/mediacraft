@@ -17,6 +17,7 @@ from ..models import Indexer, Movie, Series, utcnow
 from . import delay
 from . import search as search_svc
 from .grab import grab_decision
+from .ordering import grab_in_order
 
 log = logging.getLogger("rss")
 
@@ -120,7 +121,6 @@ def rss_sync(db: Session) -> dict:
             stats["grabbed"] += 1
         except Exception as e:
             stats["errors"].append(f"{d.release.title}: {e}")
-    covered: set[int] = set()
     by_series: dict[int, list[dec.Decision]] = {}
     for d in ep_decisions:
         by_series.setdefault(d.series_id, []).append(d)
@@ -129,19 +129,23 @@ def rss_sync(db: Session) -> dict:
         s = db.get(Series, sid)
         profile = delay.profile_for(db, s.tags)
         ranked_eps += [(d, profile, s) for d in delay.prefer(cands, profile)]
-    for d, profile, s in ranked_eps:
-        if set(d.episode_ids) & covered:
-            continue
+    meta = {id(d): (profile, s) for d, profile, s in ranked_eps}
+
+    def take(d: dec.Decision):
+        profile, s = meta[id(d)]
         if delay.hold(db, d, profile, ctx.profiles[s.quality_profile_id]):
-            covered |= set(d.episode_ids)
             stats["held"] += 1
-            continue
+            return True
         try:
             grab_decision(db, d)
-            covered |= set(d.episode_ids)
             stats["grabbed"] += 1
+            return True
         except Exception as e:
             stats["errors"].append(f"{d.release.title}: {e}")
+            return None
+
+    # best release per episode first, then sent to the client from the first episode on
+    grab_in_order(db, [d for d, _, _ in ranked_eps], lambda d, claimed: bool(set(d.episode_ids) & claimed), take)
     log.info("RSS-Sync: %d Releases von %d Indexern, %d gegrabbt", stats["releases"], stats["indexers"], stats["grabbed"])
     return stats
 

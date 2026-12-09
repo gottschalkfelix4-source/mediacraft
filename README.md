@@ -92,6 +92,7 @@ trotzdem ohne Umbau in bestehende Setups mit Prowlarr, Jellyseerr/Overseerr, Baz
 
 - **qBittorrent**, **Transmission**, **Deluge**, **SABnzbd**, **NZBGet** sowie Blackhole für Torrent und NZB
 - Warteschlange über alle Downloadclients mit Live-Fortschritt
+- Serien in Folgenreihenfolge: Releases gehen ab S01E01 an den Downloadclient, und eine spätere Folge wird erst importiert, wenn frühere fertig sind (mit einstellbarer Höchstwartezeit)
 - Automatisches Entpacken von RAR (auch mehrteilig), 7z und ZIP vor dem Import
 - Mediainfo-Prüfung: Tonspuren, Codec, Auflösung und HDR werden aus der Datei gelesen – ein als German DL benanntes Release ohne deutsche Tonspur wird erkannt und erneut gesucht
 - Hardlinks mit Fallback auf Kopie, Remote-Path-Mappings, Umbenennen nach Vorlage, Untertitel werden mitgenommen

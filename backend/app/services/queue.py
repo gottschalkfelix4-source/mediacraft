@@ -13,6 +13,7 @@ from ..downloadclients.base import ClientError
 from ..downloadclients.manager import get_client, map_path
 from ..models import Blocklist, DownloadClient, History, Movie, QueueItem, Series, iso, utcnow
 from .importer import import_progress, process_download
+from .ordering import hold_import, queue_order_key
 from .notifications import notify
 
 log = logging.getLogger("queue")
@@ -54,6 +55,7 @@ def _check_downloads(db: Session) -> dict:
             stats["errors"].append(f"{c.name}: {e}")
             log.warning("Downloadclient %s: %s", c.name, e)
             continue
+        items.sort(key=queue_order_key(db, items))  # earlier episodes first, so one pass imports in order
         for q in items:
             if q.id in _importing:  # e.g. "Import wiederholen" is copying it right now
                 continue
@@ -93,6 +95,8 @@ def _check_downloads(db: Session) -> dict:
                     continue
                 if q.status == "import_blocked" or not cfg.get("completed_handling", True):
                     q.status = "import_blocked" if q.status == "import_blocked" else "completed"
+                    continue
+                if hold_import(db, q, cfg):
                     continue
                 if _import(db, q, c):
                     stats["imported"] += 1
