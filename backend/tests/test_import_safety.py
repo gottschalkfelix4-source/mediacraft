@@ -1,6 +1,6 @@
 """Imports must not run twice at once, and an error mid season pack must not lose files already moved."""
 from app.db import session_scope
-from app.models import Episode, MediaFile, QualityProfile, QueueItem, Season, Series
+from app.models import Episode, History, MediaFile, QualityProfile, QueueItem, Season, Series
 from app.services import importer, library, queue
 
 
@@ -143,4 +143,41 @@ def test_failed_usenet_job_keeps_release_size(monkeypatch):
         assert q.status == "failed"
         assert q.size == 4 * 1024 ** 3 and q.size_left == 4 * 1024 ** 3 and q.progress == 0.0
         assert "Abgebrochen" in q.messages[-1]
+        s.rollback()
+
+
+def test_interrupted_import_links_file_already_in_library(tmp_root):
+    """Restart after the move but before saving: the file is in the library, the download is empty."""
+    empty = tmp_root / "safety-dl" / "Neustartshow.S01E02-GRP"
+    empty.mkdir(parents=True)
+    with session_scope() as s:
+        se = _series(s, tmp_root / "safety", "Neustartshow")
+        moved = tmp_root / "safety" / "Neustartshow" / "Season 01" / "Neustartshow - S01E02 - Folge 2 [WEBDL-1080p]-GRP.mkv"
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        moved.write_bytes(b"\0" * 2048)
+        e2 = next(e for e in se.episodes if e.number == 2)
+        q = QueueItem(download_client_id=1, download_id="x4", protocol="usenet", title="Neustartshow.S01E02.1080p.WEB-GRP",
+                      media_type="series", series_id=se.id, episode_ids=[e2.id])
+        s.add(q)
+        s.flush()
+        ok, messages = importer.process_download(s, q, str(empty), "move")
+        assert ok and "Unterbrochener Import" in messages[0]
+        assert e2.file is not None and e2.file.path == str(moved)
+        assert e2.file.release_name == "Neustartshow.S01E02.1080p.WEB-GRP"
+        h = s.query(History).filter(History.download_id == "x4").one()
+        assert h.event == "imported" and h.data["recovered"]
+        s.rollback()
+
+
+def test_empty_download_without_file_in_library_stays_blocked(tmp_root):
+    empty = tmp_root / "safety-dl" / "Nichtsshow.S01E01-GRP"
+    empty.mkdir(parents=True)
+    with session_scope() as s:
+        se = _series(s, tmp_root / "safety", "Nichtsshow")
+        q = QueueItem(download_client_id=1, download_id="x5", protocol="usenet", title="Nichtsshow.S01E01-GRP",
+                      media_type="series", series_id=se.id, episode_ids=[se.episodes[0].id])
+        s.add(q)
+        s.flush()
+        ok, messages = importer.process_download(s, q, str(empty), "move")
+        assert not ok and messages == ["Keine Videodateien im Download gefunden"]
         s.rollback()

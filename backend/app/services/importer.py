@@ -348,6 +348,40 @@ def _already_imported(db: Session, q: QueueItem) -> bool:
     return bool(eps) and all(e.file_id for e in eps)
 
 
+def _recover_interrupted(db: Session, q: QueueItem) -> bool:
+    """A restart between moving the file and saving it leaves the file in the library but unknown to us.
+
+    The download is empty then (a move only removes the source once the copy is complete), so a matching file
+    in the movie/series folder is that very file: link it like the disk scan would and record the import.
+    """
+    from .maintenance import scan_movie, scan_series
+
+    target = db.get(Movie, q.movie_id) if q.media_type == "movie" and q.movie_id else \
+        db.get(Series, q.series_id) if q.series_id else None
+    if target is None:
+        return False
+    (scan_movie if isinstance(target, Movie) else scan_series)(db, target)
+    db.flush()
+    if not _already_imported(db, q):
+        return False  # whatever the scan linked is still right, it just isn't this download
+    if isinstance(target, Movie):
+        files = [target.file]
+        db.add(History(event="imported", media_type="movie", movie_id=target.id, source_title=q.title,
+                       quality=q.quality, indexer=q.indexer_name, download_id=q.download_id,
+                       data={"recovered": True, "path": target.file.path}))
+    else:
+        eps = db.query(Episode).filter(Episode.id.in_(q.episode_ids)).all()
+        files = list({e.file_id: e.file for e in eps if e.file}.values())
+        db.add(History(event="imported", media_type="series", series_id=target.id, episode_ids=q.episode_ids,
+                       source_title=q.title, quality=q.quality, indexer=q.indexer_name, download_id=q.download_id,
+                       data={"recovered": True, "paths": [f.path for f in files]}))
+    for f in files:
+        f.release_name = q.title  # the scan only knows the renamed file name
+    db.commit()
+    log.info("Unterbrochener Import von %s abgeschlossen: %s", q.title, ", ".join(f.path for f in files))
+    return True
+
+
 def _process_download(db: Session, q: QueueItem, path: str, mode: str) -> tuple[bool, list[str]]:
     cfg = settings_mod.get(db, "media")
     if not path or not os.path.exists(path):
@@ -356,6 +390,8 @@ def _process_download(db: Session, q: QueueItem, path: str, mode: str) -> tuple[
     if not files:
         if _already_imported(db, q):  # e.g. an interrupted earlier run moved everything already
             return True, ["Bereits importiert – keine Videodateien mehr im Download"]
+        if _recover_interrupted(db, q):
+            return True, ["Unterbrochener Import: Datei lag schon in der Bibliothek und wurde übernommen"]
         return False, ["Keine Videodateien im Download gefunden"]
     messages: list[str] = []
     if q.media_type == "movie":
