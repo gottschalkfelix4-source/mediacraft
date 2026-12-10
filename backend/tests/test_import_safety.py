@@ -1,4 +1,6 @@
 """Imports must not run twice at once, and an error mid season pack must not lose files already moved."""
+import os
+
 from app.db import session_scope
 from app.models import Episode, History, MediaFile, QualityProfile, QueueItem, Season, Series
 from app.services import importer, library, queue
@@ -180,4 +182,31 @@ def test_empty_download_without_file_in_library_stays_blocked(tmp_root):
         s.flush()
         ok, messages = importer.process_download(s, q, str(empty), "move")
         assert not ok and messages == ["Keine Videodateien im Download gefunden"]
+        s.rollback()
+
+
+def test_import_replaces_untracked_copy_of_same_episode(tmp_root):
+    """A file we don't track for the same episode must not stay next to the new one (Jellyfin shows both)."""
+    dl = tmp_root / "safety-dl" / "Doppelshow.S01E01.2160p.WEB-NEW"
+    dl.mkdir(parents=True)
+    (dl / "Doppelshow.S01E01.2160p.WEB-NEW.mkv").write_bytes(b"\1" * 4096)
+    with session_scope() as s:
+        se = _series(s, tmp_root / "safety", "Doppelshow")
+        season = tmp_root / "safety" / "Doppelshow" / "Season 01"
+        season.mkdir(parents=True, exist_ok=True)
+        orphan = season / "Doppelshow - S01E01 - Folge 1 [WEBDL-2160p]-old.mkv"
+        orphan.write_bytes(b"\0" * 2048)
+        other = season / "Doppelshow - S01E02 - Folge 2 [WEBDL-2160p]-old.mkv"  # a different episode stays
+        other.write_bytes(b"\0" * 2048)
+        e1 = next(e for e in se.episodes if e.number == 1)
+        q = QueueItem(download_client_id=1, download_id="x6", protocol="usenet", title=dl.name,
+                      media_type="series", series_id=se.id, episode_ids=[e1.id])
+        s.add(q)
+        s.flush()
+        ok, _ = importer.process_download(s, q, str(dl), "move")
+        assert ok
+        assert not orphan.exists() and other.exists()
+        assert os.path.exists(e1.file.path) and e1.file.path.endswith("-NEW.mkv")
+        h = s.query(History).filter(History.download_id == "x6").one()
+        assert h.event == "upgraded" and h.data["replaced_untracked"] == [str(orphan)]
         s.rollback()

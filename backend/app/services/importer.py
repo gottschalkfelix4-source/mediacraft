@@ -20,6 +20,7 @@ from ..core.decision import map_episodes, movie_title_matches, refine_for_series
 from ..core.events import publish
 from ..core.parser import VIDEO_EXTENSIONS, ParsedRelease, has_episode_info, parse, parse_path
 from ..models import Episode, History, MediaFile, Movie, QualityProfile, QueueItem, Series
+from . import recycle
 from .notifications import notify
 
 log = logging.getLogger("import")
@@ -128,8 +129,6 @@ def transfer(src: str, dest: str, mode: str, use_hardlinks: bool = True) -> str:
 def remove_old(db: Session, f: MediaFile, cfg: dict) -> None:
     if not f.path or not os.path.exists(f.path):
         return
-    from . import recycle
-
     try:
         recycle.remove(f.path, cfg)
     except OSError as e:
@@ -258,6 +257,31 @@ def episode_dest(db: Session, series: Series, episodes: list[Episode], info: dic
     return os.path.join(folder, naming.render_episode_file(template, values, cfg["colon_replacement"]) + ext)
 
 
+def _untracked_copies(db: Session, series: Series, episodes: list[Episode], dest: str) -> list[str]:
+    """Video files next to ``dest`` that we don't track and that hold only these episodes.
+
+    They are left over from an import that was cut off before it was saved (or put there by hand); keeping
+    them would show the episode twice in Jellyfin/Plex, so the new import replaces them like a tracked file.
+    """
+    folder = os.path.dirname(dest)
+    if not os.path.isdir(folder):
+        return []
+    wanted = {e.id for e in episodes}
+    out = []
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if os.path.normcase(path) == os.path.normcase(dest) or not os.path.isfile(path) \
+                or os.path.splitext(name)[1].lower() not in VIDEO_EXTENSIONS:
+            continue
+        if db.query(MediaFile.id).filter(MediaFile.path == path).first():
+            continue
+        pp = refine_for_series(series, parse_path(path))
+        ids = {e.id for e in map_episodes(series, pp)} if pp.is_tv else set()
+        if ids and ids <= wanted:
+            out.append(path)
+    return out
+
+
 def import_episode_file(db: Session, series: Series, episodes: list[Episode], src: str, p: ParsedRelease, *,
                         mode: str = "copy", queue_item: Optional[QueueItem] = None,
                         release_name: Optional[str] = None) -> MediaFile:
@@ -292,13 +316,21 @@ def import_episode_file(db: Session, series: Series, episodes: list[Episode], sr
             if os.path.normcase(f.path) != os.path.normcase(dest):
                 remove_old(db, f, cfg)
             db.delete(f)
-    upgraded = bool(old_files)
+    replaced = _untracked_copies(db, series, episodes, dest)
+    for path in replaced:
+        try:
+            recycle.remove(path, cfg)
+            log.info("Nicht verknüpfte Datei derselben Folge ersetzt: %s", path)
+        except OSError as e:
+            log.warning("Nicht verknüpfte Datei konnte nicht entfernt werden: %s (%s)", path, e)
+    upgraded = bool(old_files or replaced)
     label = ", ".join(f"S{e.season:02d}E{e.number:02d}" for e in sorted(episodes, key=lambda e: (e.season, e.number)))
     db.add(History(event="upgraded" if upgraded else "imported", media_type="series", series_id=series.id,
                    episode_ids=[e.id for e in episodes], source_title=info["release_name"] or os.path.basename(src),
                    quality=p.quality, download_id=queue_item.download_id if queue_item else None,
                    indexer=queue_item.indexer_name if queue_item else None,
-                   data={"path": dest, "method": method, "size": size, "languages": p.languages}))
+                   data={"path": dest, "method": method, "size": size, "languages": p.languages,
+                         **({"replaced_untracked": replaced} if replaced else {})}))
     db.flush()
     log.info("Importiert (%s): %s %s → %s", method, series.title, label, dest)
     publish("series.updated", {"id": series.id})
