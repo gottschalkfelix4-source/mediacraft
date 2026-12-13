@@ -576,11 +576,13 @@ def parse_path(path: str) -> ParsedRelease:
         weak_file = (pf.quality == "Unknown" or not pf.clean_title or len(base) < 12
                      or re.fullmatch(r"[a-z0-9]{8,}", os.path.splitext(base)[0], re.I))
         if weak_file and pd.clean_title:
+            pd.codec = pf.codec or pd.codec
             # keep episode info from file if present (season pack folders)
             if pf.is_tv and (pf.episodes or pf.absolute_episodes or pf.air_date):
                 pd.episodes, pd.absolute_episodes, pd.air_date = pf.episodes, pf.absolute_episodes, pf.air_date
                 pd.seasons = pf.seasons or pd.seasons
-                pd.full_season = False
+                pd.is_tv = True
+                pd.full_season = pd.complete_series = pd.multi_season = False
             return pd
         if pf.quality == "Unknown" and pd.quality != "Unknown":
             pf.quality, pf.source, pf.resolution = pd.quality, pd.source, pd.resolution

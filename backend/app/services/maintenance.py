@@ -1,11 +1,13 @@
 """Disk scan, existing-library import, health checks and housekeeping."""
 from __future__ import annotations
 
+from collections import defaultdict
 import logging
 import os
 import re
 import shutil
-from datetime import timedelta
+from datetime import datetime, timedelta
+from stat import S_ISREG
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -13,7 +15,7 @@ from sqlalchemy.orm import Session
 from . import recycle
 from ..core import customformats
 from ..core import settings as settings_mod
-from ..core.decision import map_episodes, refine_for_series
+from ..core.decision import av1_resolution, map_episodes, refine_for_series
 from ..core.parser import parse, parse_path
 from ..downloadclients.base import ClientError
 from ..downloadclients.manager import get_client
@@ -27,16 +29,62 @@ log = logging.getLogger("maintenance")
 
 
 # ======================================================================================== disk scan
+def _refresh_file(db, f, path):
+    """Keep the original release identity and ranking across an external transcode."""
+    try:
+        stat = os.stat(path)
+        size = stat.st_size
+    except OSError:
+        return False
+    if not size or not S_ISREG(stat.st_mode):
+        return False
+    if f.path == path and size == f.size and not any((f.media_info or {}).get(k) for k in ("missing_since", "retry_probe")):
+        return True
+    old_path, old_size, old_info = f.path, f.size, f.media_info
+    f.path, f.size, f.media_info = path, size, {"codec": parse(os.path.basename(path)).codec}
+    cfg = settings_mod.get(db, "media")
+    probed = probe_file(f, {**cfg, "probe_update_languages": False})
+    if path != old_path and av1_resolution(f) is None:
+        f.path, f.size, f.media_info = old_path, old_size, old_info
+        return False
+    if not probed and cfg.get("probe_files", True) and not (old_info or {}).get("retry_probe"):
+        # The encoder may still be writing. Retry even if the final size is unchanged.
+        f.media_info = {**f.media_info, "retry_probe": True}
+    return True
+
+
+def _wait_for_replacement(f):
+    info = f.media_info or {}
+    since = info.get("missing_since")
+    if not since:
+        f.media_info = {**info, "missing_since": utcnow().isoformat()}
+        return True
+    return utcnow() - datetime.fromisoformat(since) < timedelta(hours=12)
+
+
+def _candidates(folder):
+    return [p for p in video_files(folder)
+            if not re.search(r"(?i)[._ -](tmp|temp|partial|part|working|incomplete)\.", os.path.basename(p))]
+
+
 def scan_movie(db: Session, movie: Movie) -> dict:
     res = {"linked": 0, "unlinked": 0}
-    if movie.file and not os.path.exists(movie.file.path):
+    if movie.file:
         f = movie.file
+        if _refresh_file(db, f, f.path):
+            return res
+        candidates = _candidates(movie.path) if movie.path and os.path.isdir(movie.path) else []
+        if len(candidates) == 1 and _refresh_file(db, f, candidates[0]):
+            return res
+        if _wait_for_replacement(f) or not os.path.isdir(movie.root_folder):
+            return res
+        movie.file = None
         movie.file_id = None
         db.flush()
         db.delete(f)
         res["unlinked"] += 1
     if not movie.file_id and movie.path and os.path.isdir(movie.path):
-        files = video_files(movie.path)
+        files = _candidates(movie.path)
         if files:
             src = max(files, key=os.path.getsize)
             p = parse_path(src)
@@ -57,20 +105,13 @@ def scan_movie(db: Session, movie: Movie) -> dict:
 def scan_series(db: Session, series: Series) -> dict:
     res = {"linked": 0, "unlinked": 0, "unmatched": []}
     files = {f.id: f for f in db.query(MediaFile).filter(MediaFile.series_id == series.id).all()}
-    for fid, f in list(files.items()):
-        if not os.path.exists(f.path):
-            for e in series.episodes:
-                if e.file_id == fid:
-                    e.file_id = None
-            db.flush()
-            db.delete(f)
-            files.pop(fid)
-            res["unlinked"] += 1
-    if not series.path or not os.path.isdir(series.path):
-        return res
+    missing = {fid: f for fid, f in files.items() if not _refresh_file(db, f, f.path)}
     known = {os.path.normcase(f.path) for f in files.values()}
     profile = db.get(QualityProfile, series.quality_profile_id)
-    for path in video_files(series.path):
+    candidates = _candidates(series.path) if series.path and os.path.isdir(series.path) else []
+    matched = {}
+    replacements = defaultdict(list)
+    for path in candidates:
         if os.path.normcase(path) in known:
             continue
         p = refine_for_series(series, parse_path(path))
@@ -80,7 +121,28 @@ def scan_series(db: Session, series: Series) -> dict:
             sm = re.search(r"(?:season|staffel)\s*(\d+)", os.path.dirname(path), re.I)
             if m and sm:
                 p.is_tv, p.seasons, p.episodes = True, [int(sm.group(1))], [int(m.group(1))]
-        eps = [e for e in map_episodes(series, p) if not e.file_id] if p.is_tv else []
+        mapped = map_episodes(series, p) if p.is_tv else []
+        matched[path] = (p, mapped)
+        if mapped and mapped[0].file_id in missing:
+            fid = mapped[0].file_id
+            if {e.id for e in mapped} == {e.id for e in series.episodes if e.file_id == fid}:
+                replacements[fid].append(path)
+    for fid, f in missing.items():
+        options = replacements[fid]
+        if len(options) == 1 and _refresh_file(db, f, options[0]):
+            matched.pop(options[0])
+            continue
+        if _wait_for_replacement(f) or not os.path.isdir(series.root_folder):
+            continue
+        for e in series.episodes:
+            if e.file_id == fid:
+                e.file = None
+                e.file_id = None
+        db.flush()
+        db.delete(f)
+        res["unlinked"] += 1
+    for path, (p, mapped) in matched.items():
+        eps = [e for e in mapped if not e.file_id]
         if not eps:
             res["unmatched"].append(path)
             continue
@@ -154,6 +216,8 @@ def probe_missing(db: Session, limit: int = 300, movie_id: int | None = None, se
     for mf in q.all():
         if done >= limit:
             break
+        if (mf.media_info or {}).get("missing_since"):
+            continue
         if not force and (mf.media_info or {}).get("probed"):
             continue
         if probe_file(mf, cfg):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 from typing import Optional
 
@@ -14,7 +15,7 @@ from ..downloadclients.base import AddRequest, ClientError
 from ..downloadclients.manager import Blackhole, get_client, pick_client
 from ..indexers import newznab
 from ..indexers.newznab import Release
-from ..models import History, Indexer, Movie, QueueItem, Series
+from ..models import Episode, History, MediaFile, Indexer, Movie, QueueItem, Series
 from .notifications import notify
 
 log = logging.getLogger("grab")
@@ -25,6 +26,24 @@ class GrabError(Exception):
 
 
 def grab_decision(db: Session, d: dec.Decision, manual: bool = False) -> dict:
+    # RSS and delayed searches can run between disk scans. Never act on stale metadata
+    # while an external encoder is replacing the existing file.
+    if not manual:
+        existing = []
+        if d.movie_id:
+            movie = db.get(Movie, d.movie_id)
+            if movie and movie.file:
+                existing.append(movie.file)
+        elif d.episode_ids:
+            existing = db.query(MediaFile).join(Episode, Episode.file_id == MediaFile.id).filter(
+                Episode.id.in_(d.episode_ids)).all()
+        for f in existing:
+            try:
+                changed = os.path.getsize(f.path) != f.size
+            except OSError:
+                changed = True
+            if changed or (f.media_info or {}).get("missing_since"):
+                raise GrabError("Bibliotheksdatei geändert oder vorübergehend nicht verfügbar. Warte auf Dateiscan.")
     return grab(db, d.release, quality=d.quality, languages=d.parsed.languages, format_score=d.format_score,
                 movie_id=d.movie_id, series_id=d.series_id, episode_ids=d.episode_ids, manual=manual,
                 revision=d.parsed.revision)

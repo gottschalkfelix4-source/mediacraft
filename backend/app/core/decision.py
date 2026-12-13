@@ -1,6 +1,8 @@
 """Decision engine: is a release acceptable for a movie/episodes and how good is it?"""
 from __future__ import annotations
 
+import os
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional
@@ -130,8 +132,22 @@ def file_rank(profile: QualityProfile, f: MediaFile | QueueItem, upgrade_propers
     )
 
 
+def av1_resolution(f: MediaFile) -> int | None:
+    """None means another codec, zero means AV1 with unknown resolution."""
+    mi = f.media_info or {}
+    probe = mi.get("probe") or {}
+    codec = probe.get("video_codec") or mi.get("codec") or ""
+    if str(codec).lower() != "av1":
+        if probe.get("video_codec") or not re.search(r"(?i)(?<![a-z0-9])av1(?![a-z0-9])", os.path.basename(f.path or "")):
+            return None
+    return probe.get("resolution") or qualities.get(f.quality).resolution
+
+
 def cutoff_met(profile: QualityProfile, f: MediaFile) -> bool:
-    if not profile.upgrade_allowed:
+    if not profile.upgrade_allowed or (f.media_info or {}).get("missing_since"):
+        return True
+    resolution = av1_resolution(f)
+    if resolution is not None and (not resolution or resolution >= qualities.get(profile.cutoff).resolution):
         return True
     cutoff_rank = qualities.profile_rank(profile.items, profile.cutoff)
     q_rank = qualities.profile_rank(profile.items, f.quality)
@@ -207,6 +223,13 @@ def _common_checks(ctx: Context, d: Decision, profile: QualityProfile, runtime: 
 
 def _upgrade_check(ctx: Context, d: Decision, profile: QualityProfile, existing: MediaFile | None, label: str) -> None:
     if not existing:
+        return
+    if (existing.media_info or {}).get("missing_since"):
+        d.reject(f"{label}: Dateiaustausch wird abgewartet", temporary=True)
+        return
+    resolution = av1_resolution(existing)
+    if resolution is not None and (not resolution or qualities.get(d.quality).resolution <= resolution):
+        d.reject(f"{label}: AV1-Datei vorhanden, kein Auflösungsgewinn")
         return
     if not profile.upgrade_allowed:
         d.reject(f"{label}: Datei vorhanden, Upgrades deaktiviert")

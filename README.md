@@ -221,6 +221,18 @@ Anschließend unter *Docker → Container hinzufügen* bei *Vorlage* unter **Ben
 | PUID / PGID | `99` / `100` (nobody:users) |
 | UMASK / TZ | `002` / `Europe/Berlin` |
 
+### Externe AV1-Konvertierung
+
+Der Festplattenscan aktualisiert Dateigröße und Streamdaten nach einem Austausch. Lass die
+Mediainfo-Prüfung aktiviert, damit auch AV1 ohne Kennzeichnung im Dateinamen erkannt wird.
+Bei eindeutig zugeordneten AV1-Ersatzdateien bleiben Release, Qualitätsstufe und Bewertung erhalten.
+Automatische Downloads gleicher oder niedrigerer Auflösung werden für AV1 abgelehnt. Ist die
+Auflösung unbekannt, wird die Datei ebenfalls geschützt. Höhere Auflösungen unterliegen dem Profil.
+
+Fehlt eine zuvor erfasste Datei, wartet MediaCraft ab dem ersten erfolglosen Scan mindestens
+zwölf Stunden auf den Ersatz. Ist der Stammordner nicht erreichbar, bleibt die Zuordnung bestehen.
+Ein bewusstes Löschen über MediaCraft ist davon unabhängig.
+
 ## Werkzeuge für die Bibliothek
 
 Unter **System → Werkzeuge** findest du die Speicherprognose, Dateiprüfungen, Indexer-Auswertung,
