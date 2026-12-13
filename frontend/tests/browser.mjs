@@ -76,7 +76,11 @@ try {
   await page.locator(".poster-card").first().waitFor();
   const initial = details;
   assert(initial > 0 && initial < 300);
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  // Grid columns and placeholder heights settle asynchronously after a resize.
+  await page.waitForFunction(() => {
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    return document.querySelector('[title="Testfilm 5000"]') !== null;
+  }, undefined, { polling: 100, timeout: 15000 });
   await page.getByTitle("Testfilm 5000", { exact: true }).waitFor({ state: "attached" });
   assert(await page.locator(".poster-card").count() < 300);
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -102,7 +106,11 @@ try {
   await page.locator(".poster-card").first().waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator(".poster-card").first().waitFor();
-  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  // Grid columns and placeholder heights settle asynchronously after a resize.
+  await page.waitForFunction(() => {
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    return document.querySelector('[title="Testfilm 5000"]') !== null;
+  }, undefined, { polling: 100, timeout: 15000 });
   await page.getByTitle("Testfilm 5000", { exact: true }).waitFor({ state: "attached" });
   await page.goto("/system/manualimport");
   await page.getByLabel("Pfad", { exact: true }).fill("/data/demo");
