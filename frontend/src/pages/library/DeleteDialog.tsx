@@ -5,12 +5,14 @@ import { Modal } from "../../components/Modal";
 import { Spinner } from "../../components/ui";
 import { useToast } from "../../components/Toast";
 
-export function DeleteDialog({ title, path, onConfirm, onClose }: {
+export function DeleteDialog({ title, path, hiddenTitles = [], onConfirm, onClose }: {
   title: string;
   path: string;
+  hiddenTitles?: string[];
   onConfirm: (deleteFiles: boolean, addExclusion: boolean) => Promise<void>;
   onClose: () => void;
 }) {
+  const [confirmed, setConfirmed] = useState(false);
   const [files, setFiles] = useState(false);
   const [exclude, setExclude] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -27,7 +29,7 @@ export function DeleteDialog({ title, path, onConfirm, onClose }: {
           </button>
           <button
             className="btn btn-danger"
-            disabled={busy}
+            disabled={busy || (hiddenTitles.length > 0 && !confirmed)}
             onClick={async () => {
               setBusy(true);
               try {
@@ -43,7 +45,19 @@ export function DeleteDialog({ title, path, onConfirm, onClose }: {
         </>
       }
     >
-      <p>Der Eintrag wird aus der Bibliothek entfernt.</p>
+      <p>Die Auswahl wird aus der Bibliothek entfernt.</p>
+      {hiddenTitles.length > 0 && (
+        <div className="alert alert-error" role="alert" style={{ display: "block" }}>
+          <strong>{hiddenTitles.length} ausgeblendete Einträge sind ebenfalls ausgewählt.</strong>
+          <ul style={{ maxHeight: "10rem", overflowY: "auto" }}>
+            {hiddenTitles.map((name, i) => <li key={i}>{name}</li>)}
+          </ul>
+          <label className="checkbox">
+            <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+            Ausgeblendete Einträge ebenfalls löschen
+          </label>
+        </div>
+      )}
       <p className="mono small break">{path}</p>
       <label className="checkbox mt">
         <input type="checkbox" checked={files} onChange={(e) => setFiles(e.target.checked)} /> <strong>Dateien löschen</strong> – den kompletten Ordner von der Festplatte entfernen

@@ -17,7 +17,7 @@ from ..models import Episode, QueueItem, utcnow
 LAST = (10**6, 10**6)  # specials only / unknown episodes sort behind everything else
 
 # queue states of a download that may still deliver its episodes
-PENDING_STATES = ("grabbed", "queued", "downloading", "paused", "warning", "completed", "importing")
+PENDING_STATES = ("submitting", "grabbed", "queued", "downloading", "paused", "warning", "completed", "importing")
 
 
 def _numbers(db: Session, ids: Iterable[int]) -> dict[int, tuple[int, int]]:

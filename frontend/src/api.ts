@@ -81,7 +81,35 @@ export interface Ok {
   ok: boolean;
 }
 
+type ImportSelection = {
+  path: string; movie_id?: number | null; series_id?: number | null; episode_ids?: number[];
+  quality?: string; languages?: string[]; expected_destination?: string; expected_exists?: boolean; expected_version?: string;
+};
+
+export type LibraryKind = "movies" | "series";
+export type LibraryEntry = Pick<T.Movie, "id" | "title" | "year">;
+export type LibrarySummary = LibraryEntry & Pick<T.Movie, "added" | "images">;
+
+export type MigrationOptions = { source: string; profile_id: number; root_id: number };
+export type ToolReport = {
+  date: string; count: number; groups: { size: number; paths: string[] }[]; errors: [string, string][];
+};
 export const api = {
+  systemTools: () => get<{
+    disks: {path: string; free: number | null; planned: number; remaining: number | null}[];
+    unknown: number; reserve: number; running: boolean; backup_target: string | null;
+    servers: {id: number; name: string; kind: string}[];
+    reports: Record<string, ToolReport>;
+    indexers: {name: string; grabbed: number; imported: number; upgraded: number; failed: number; success: number; finished: number}[];
+  }>("/system/tools"),
+  refreshServer: (id: number) => post<{server: string}>(`/system/servers/${id}/refresh`),
+  migrationPreview: (opts: MigrationOptions) => post<{
+    entries: {title: string; path: string; reason: string | null}[]; count: number; confirmation: string;
+  }>("/system/arr-import", opts),
+  migrate: (opts: MigrationOptions & {confirmation: string}) => post<{count: number; linked: number; backup: string}>("/system/arr-import", opts),
+  directory: (kind: LibraryKind, params: Query = {}) => get<LibraryEntry[]>(`/library/${kind}`, params),
+  summary: (kind: LibraryKind, params: Query) => get<LibrarySummary[]>(`/library/${kind}`, params),
+  details: (kind: LibraryKind, ids: number[]) => post<(T.Movie | T.Series)[]>(`/library/${kind}/details`, ids),
   // ------------------------------------------------------------- auth
   authStatus: () => get<T.AuthStatus>("/auth/status"),
   login: (username: string, password: string, remember: boolean) => post<Ok>("/auth/login", { username, password, remember }),
@@ -278,8 +306,9 @@ export const api = {
   libraryImportLookup: (item: Pick<T.UnmappedFolder, "title" | "year" | "ids" | "media_type">) =>
     post<T.LookupResult[]>("/libraryimport/lookup", item),
   manualImportScan: (path: string) => get<T.ManualImportItem[]>("/manualimport", { path }),
+  previewImport: (items: ImportSelection[]) => post<T.ImportPreview[]>("/manualimport/preview", items),
   manualImport: (
-    items: { path: string; movie_id?: number | null; series_id?: number | null; episode_ids?: number[]; quality?: string; languages?: string[] }[],
+    items: ImportSelection[],
     mode: "copy" | "move",
   ) => post<T.ManualImportResult[]>("/manualimport", { items, mode }),
 
@@ -299,6 +328,10 @@ export const api = {
   deleteBlocklist: (id: number) => del<Ok>(`/blocklist/${id}`),
   clearBlocklist: () => del<{ deleted: number }>("/blocklist"),
   dashboard: () => get<T.Dashboard>("/dashboard"),
+  activityStats: () => get<{
+    weeks: { week: string; grabs: number; imports: number; upgrades: number; failed: number }[];
+    sizes: { date: string; bytes: number }[];
+  }>("/stats/activity"),
   stats: (weeks: number) => get<T.StatsData>("/stats", { weeks }),
 };
 

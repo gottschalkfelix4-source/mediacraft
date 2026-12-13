@@ -47,7 +47,7 @@ def _index_html(path) -> str:
 
 def create_app() -> FastAPI:
     app = FastAPI(title=config.APP_NAME, version=config.VERSION, lifespan=lifespan,
-                  docs_url="/api/docs", openapi_url="/api/openapi.json", root_path=config.URL_BASE)
+                  docs_url="/api/docs", openapi_url="/api/openapi.json")
     app.add_middleware(GZipMiddleware, minimum_size=2048)
 
     from .api.compat import VERSIONS, radarr_router, sonarr_router
@@ -68,6 +68,8 @@ def create_app() -> FastAPI:
         # Sonarr/Radarr (ASP.NET) route case-insensitively and Jellyseerr/Seerr call e.g.
         # /qualityProfile and /rootFolder; our compat routes are all lowercase, so normalise first.
         base, path = config.URL_BASE, request.scope["path"]
+        if base:
+            request.scope["root_path"] = base
         flavor = next((f for f in VERSIONS if path.lower().startswith(f"{base.lower()}/{f}/")), None)
         if flavor:
             request.scope["path"] = base + path[len(base):].lower()

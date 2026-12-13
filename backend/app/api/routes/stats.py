@@ -4,14 +4,14 @@ from __future__ import annotations
 import os
 import shutil
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ...db import get_db
-from ...models import Episode, History, Indexer, IndexerEvent, MediaFile, Movie, RootFolder, Series, utcnow
+from ...models import Episode, History, Indexer, IndexerEvent, MediaFile, Movie, RootFolder, Series, Setting, utcnow
 from ..deps import require_auth
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_auth)])
@@ -30,6 +30,27 @@ def _top(counter: Counter, sizes: dict | None = None, limit: int = 12) -> list[d
 def _week_start(d):
     d = d.date() if hasattr(d, "date") else d
     return d - timedelta(days=d.weekday())
+
+
+@router.get("/stats/activity")
+def activity(db: Session = Depends(get_db)):
+    """Count client submissions rather than indexer requests, including magnets."""
+    now = utcnow()
+    start = _week_start(now) - timedelta(weeks=11)
+    weeks = {(start + timedelta(weeks=i)).isoformat(): {"grabs": 0, "imports": 0, "upgrades": 0, "failed": 0}
+             for i in range(12)}
+    events = {"grabbed": "grabs", "failed": "failed", "imported": "imports", "upgraded": "upgrades"}
+    counts = db.query(func.date(History.date), History.event, func.count()).filter(
+        History.date >= start.isoformat(), History.event.in_(events)).group_by(func.date(History.date), History.event)
+    for day, event, count in counts:
+        week = _week_start(date.fromisoformat(day)).isoformat()
+        if week in weeks:
+            weeks[week][events[event]] += count
+    row = db.get(Setting, "_library_size_daily")
+    samples = {d: size for d, size in (row.value if row else {}).items() if d >= start.isoformat()}
+    samples[now.date().isoformat()] = int(db.query(func.sum(MediaFile.size)).scalar() or 0)
+    return {"weeks": [dict(week=k, **values) for k, values in weeks.items()],
+            "sizes": [{"date": d, "bytes": samples[d]} for d in sorted(samples)]}
 
 
 @router.get("/stats")

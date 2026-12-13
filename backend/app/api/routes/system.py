@@ -8,6 +8,7 @@ import platform
 import queue as queue_mod
 import secrets
 import shutil
+import sqlite3
 import string
 import sys
 import threading
@@ -23,7 +24,7 @@ from ...core.events import ring, subscribe, unsubscribe
 from ...core.scheduler import commands, scheduler
 from ...db import get_db
 from ...models import Movie, RootFolder, Series, utcnow
-from ...services import backup as backup_svc
+from ...services import arr_import, backup as backup_svc, tools
 from ...services.commands import health_cache
 from ..deps import COOKIE, global_login_limiter, hash_password, login_limiter, make_session, require_auth, session_ok, verify_password
 
@@ -122,6 +123,27 @@ def run_task(name: str):
         raise HTTPException(404, "Unbekannte Aufgabe")
 
 
+@router.post("/system/arr-import")
+def arr_migrate(body: dict, db: Session = Depends(get_db)):
+    try:
+        return arr_import.migrate(db, body["source"], int(body["root_id"]), int(body["profile_id"]), body.get("confirmation"))
+    except (ValueError, KeyError, TypeError, sqlite3.Error, OSError) as e:
+        raise HTTPException(400, f"Import nicht möglich: {e}")
+
+
+@router.get("/system/tools")
+def system_tools(db: Session = Depends(get_db)):
+    return tools.overview(db)
+
+
+@router.post("/system/servers/{server_id}/refresh")
+def refresh_server(server_id: int, db: Session = Depends(get_db)):
+    try:
+        return tools.refresh_server(db, server_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @router.get("/commands")
 def list_commands():
     return list(commands.history)[:100]
@@ -204,7 +226,12 @@ def list_backups():
 
 @router.post("/system/backups")
 def create_backup():
-    return backup_svc.create_backup("manual")
+    info = backup_svc.create_backup("manual")
+    try:
+        backup_svc.mirror(info["name"])
+    except (OSError, ValueError) as e:
+        raise HTTPException(503, f"Lokal gesichert, externe Kopie fehlgeschlagen: {e}")
+    return info
 
 
 @router.get("/system/backups/{name}")

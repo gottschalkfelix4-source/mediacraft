@@ -1,37 +1,30 @@
-import { useMemo, useState } from "react";
+import { LibraryWindow } from "./LibraryWindow";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus, Bookmark, BookmarkX, CheckCircle2, CircleDashed, RefreshCw, Film } from "lucide-react";
-import { useMovies, useProfiles, useCommand, useStored } from "../../hooks";
+import { useDirectory, useProfiles, useCommand, useStored } from "../../hooks";
 import { Empty, ErrorBox, Loading, PageHeader, Badge } from "../../components/ui";
 import { DownloadStatus, replacesFile, UpgradeHint, useDownloads } from "../../components/DownloadStatus";
 import { Poster } from "../../components/Media";
 import { fmtDate, fmtSize, AVAILABILITY_LABELS, MOVIE_STATUS_LABELS } from "../../format";
 import { SelectAllBox, SelectionBar, useSelection } from "../../components/MassEditor";
-import { LibraryToolbar, textMatch, type FilterMode, type SortMode, type ViewMode } from "./common";
+import { LibraryToolbar, type FilterMode, type SortMode, type ViewMode } from "./common";
 import type { Movie } from "../../types";
 
 export function MoviesPage() {
-  const { data, isLoading, error } = useMovies();
   const { data: profiles = [] } = useProfiles();
   const [view, setView] = useStored<ViewMode>("mc-movies-view", "grid");
   const [filter, setFilter] = useStored<FilterMode>("mc-movies-filter", "all");
   const [sort, setSort] = useStored<SortMode>("mc-movies-sort", "title");
   const [search, setSearch] = useState("");
   const [selecting, setSelecting] = useState(false);
-  const sel = useSelection();
+
   const command = useCommand();
 
-  const list = useMemo(() => {
-    let l = (data ?? []).filter((m) => textMatch(search, m.title, m.original_title, ...(m.alt_titles ?? [])));
-    if (filter === "monitored") l = l.filter((m) => m.monitored);
-    if (filter === "missing") l = l.filter((m) => m.monitored && !m.has_file);
-    if (filter === "have") l = l.filter((m) => m.has_file);
-    const s = [...l];
-    if (sort === "title") s.sort((a, b) => (a.sort_title || a.title).localeCompare(b.sort_title || b.title, "de"));
-    if (sort === "year") s.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
-    if (sort === "added") s.sort((a, b) => (b.added ?? "").localeCompare(a.added ?? ""));
-    return s;
-  }, [data, search, filter, sort]);
+  const { data, isLoading, error } = useDirectory("movies", search, filter, sort);
+  const list = data ?? [];
+  const sel = useSelection(list);
+  const filtered = filter !== "all" || !!search.trim();
 
   const downloads = useDownloads();
   const profileName = (id: number) => profiles.find((p) => p.id === id)?.name ?? "–";
@@ -61,19 +54,19 @@ export function MoviesPage() {
       </LibraryToolbar>
       {isLoading && <Loading />}
       {error ? <ErrorBox error={error} /> : null}
-      {data && data.length === 0 && (
+      {data && data.length === 0 && !filtered && (
         <Empty icon={<Film size={36} />} title="Noch keine Filme">
           <Link to="/movies/add" className="btn btn-primary">
             <Plus size={16} /> Ersten Film hinzufügen
           </Link>
         </Empty>
       )}
-      {data && data.length > 0 && list.length === 0 && <Empty title="Keine Treffer für diesen Filter" />}
+      {data && filtered && list.length === 0 && <Empty title="Keine Treffer für diesen Filter" />}
       {view === "grid" ? (
         <div className="poster-grid">
-          {list.map((m) => (
+          <LibraryWindow kind="movies" entries={list}>{(m) => (
             <MovieCard key={m.id} m={m} />
-          ))}
+          )}</LibraryWindow>
         </div>
       ) : (
         list.length > 0 && (
@@ -97,8 +90,7 @@ export function MoviesPage() {
                   <th>Hinzugefügt</th>
                 </tr>
               </thead>
-              <tbody>
-                {list.map((m) => (
+              <LibraryWindow kind="movies" entries={list} table>{(m) => (
                   <tr key={m.id} className={sel.ids.has(m.id) ? "row-selected" : ""}>
                       {selecting && (
                         <td>
@@ -119,13 +111,13 @@ export function MoviesPage() {
                     <td className="num">{m.file ? fmtSize(m.file.size) : "–"}</td>
                     <td>{fmtDate(m.added)}</td>
                   </tr>
-                ))}
-              </tbody>
+                )}
+              </LibraryWindow>
             </table>
           </div>
         )
       )}
-      {selecting && <SelectionBar kind="movie" ids={sel.ids} onClear={sel.clear} />}
+      {selecting && <SelectionBar kind="movie" ids={sel.ids} visible={list} entries={sel.entries} onClear={sel.clear} />}
     </div>
   );
 }

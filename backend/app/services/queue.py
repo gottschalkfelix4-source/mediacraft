@@ -19,7 +19,7 @@ from .notifications import notify
 log = logging.getLogger("queue")
 
 ACTIVE = ("grabbed", "queued", "downloading", "completed", "importing")  # worth live progress polling
-TRACKED = ("grabbed", "queued", "downloading", "paused", "warning", "completed", "importing", "import_blocked", "seeding")
+TRACKED = ("submitting", "grabbed", "queued", "downloading", "paused", "warning", "completed", "importing", "import_blocked", "seeding")
 
 
 _check_lock = threading.Lock()  # one check_downloads at a time (scheduler + "Downloads prüfen" button)
@@ -38,6 +38,33 @@ def check_downloads(db: Session) -> dict:
         return _check_downloads(db)
     finally:
         _check_lock.release()
+
+
+def _recover_submission(db: Session, q: QueueItem, c: DownloadClient, client_items: dict):
+    # Leave in-flight requests alone. Never infer ownership from a release title alone.
+    if utcnow() - q.added < timedelta(minutes=2):
+        return None
+    token = q.download_id.removeprefix("pending:")
+    if q.protocol == "torrent" or token.startswith("bh-"):
+        ci = client_items.get(token.lower())
+    else:
+        matches = [i for i in client_items.values()
+                   if i.title.lower().removesuffix(".nzb").endswith(f".mc-{token}")]
+        ci = matches[0] if len(matches) == 1 else None
+    if not ci or any(i.id != q.id and i.download_id.lower() == ci.download_id.lower()
+                     for i in db.query(QueueItem).filter_by(download_client_id=c.id)):
+        q.messages = ["Übergabe unklar. Client prüfen und fehlenden Auftrag ggf. manuell neu starten."]
+        return None
+    q.download_id = ci.download_id
+    q.messages = []
+    q.status = "grabbed"
+    db.add(History(event="grabbed", media_type=q.media_type, movie_id=q.movie_id, series_id=q.series_id,
+                   episode_ids=q.episode_ids, source_title=q.title, quality=q.quality, indexer=q.indexer_name,
+                   download_client=c.name, download_id=q.download_id,
+                   data={"recovered": True, "guid": q.guid, "size": q.size, "protocol": q.protocol,
+                         "languages": q.languages, "format_score": q.format_score, "manual": q.manual}))
+    db.commit()
+    return ci
 
 
 def _check_downloads(db: Session) -> dict:
@@ -60,7 +87,12 @@ def _check_downloads(db: Session) -> dict:
             if q.id in _importing:  # e.g. "Import wiederholen" is copying it right now
                 continue
             stats["checked"] += 1
-            ci = client_items.get(q.download_id.lower())
+            if q.status == "submitting":
+                ci = _recover_submission(db, q, c, client_items)
+                if ci is None:
+                    continue
+            else:
+                ci = client_items.get(q.download_id.lower())
             if ci is None:
                 if q.status == "imported" or utcnow() - q.added > timedelta(minutes=15):
                     if q.status != "imported":
@@ -133,6 +165,8 @@ def _stalled(q: QueueItem, status: str, progress: float, prev_progress: float, t
 
 
 def _safe_remove(c: DownloadClient, q: QueueItem, delete_data: bool) -> None:
+    if q.download_id.startswith("pending:"):
+        return
     try:
         get_client(c).remove(q.download_id, delete_data=delete_data)
     except ClientError as e:

@@ -274,7 +274,21 @@ export interface WantedResult {
   episodes: Episode[];
 }
 
+export interface ImportPreview {
+  version?: string;
+  path: string;
+  destination?: string;
+  quality?: string;
+  previous?: string[];
+  exists?: boolean;
+  size?: number;
+  free?: number;
+  space_warning?: boolean;
+  error?: string;
+}
+
 export interface RenamePreview {
+  conflict?: string;
   file_id: number;
   existing: string;
   new: string;

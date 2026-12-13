@@ -411,10 +411,12 @@ def series_stats(db: Session, series_ids: list[int] | None = None) -> dict[int, 
                  func.min(case((Episode.air_date_utc > now, Episode.air_date_utc), else_=None)),
                  func.max(case((Episode.air_date_utc <= now, Episode.air_date_utc), else_=None))) \
         .filter(Episode.season > 0).group_by(Episode.series_id)
-    if series_ids:
+    if series_ids is not None:
         q = q.filter(Episode.series_id.in_(series_ids))
-    sizes = dict(db.query(MediaFile.series_id, func.sum(MediaFile.size)).filter(MediaFile.series_id.isnot(None))
-                 .group_by(MediaFile.series_id).all())
+    sizes_query = db.query(MediaFile.series_id, func.sum(MediaFile.size)).filter(MediaFile.series_id.isnot(None))
+    if series_ids is not None:
+        sizes_query = sizes_query.filter(MediaFile.series_id.in_(series_ids))
+    sizes = dict(sizes_query.group_by(MediaFile.series_id).all())
     out = {}
     for sid, total, files, mon_aired, mon_have, nxt, prev in q.all():
         out[sid] = {"episode_count": total, "episode_file_count": files, "monitored_aired": mon_aired or 0,

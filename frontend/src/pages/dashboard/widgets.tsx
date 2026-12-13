@@ -1,3 +1,4 @@
+import { IssueHelp } from "../../components/SetupGuide";
 import { useEffect, useId, useState, type ComponentType, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -5,10 +6,10 @@ import {
   Activity, AlertTriangle, BarChart3, CalendarDays, CheckCircle2, Download, Film, HardDrive, HeartPulse, Info, LayoutGrid, ListVideo, PauseCircle, PieChart, Plus, Rss, SearchX, Sparkles, Tv, type LucideIcon,
 } from "lucide-react";
 import { api } from "../../api";
-import { Badge, CountUp, Empty, Skeleton } from "../../components/ui";
+import { Badge, CountUp, Empty, ErrorBox, Skeleton } from "../../components/ui";
 import { Poster } from "../../components/Media";
 import { UsageMeter, windowLabel } from "../../components/Usage";
-import { useCommand, useMovies, useNow, useSeriesList } from "../../hooks";
+import { useCommand, useSummary, useNow } from "../../hooks";
 import {
   epCode, fmtDate, fmtDateTime, fmtDuration, fmtNumber, fmtSize, fmtTime, HISTORY_EVENT_LABELS, MONTHS, parseDate, QUEUE_STATUS_LABELS, relTime, WEEKDAYS, WEEKDAYS_LONG,
 } from "../../format";
@@ -244,7 +245,7 @@ function HealthWidget() {
   const issues = health.data.issues;
   return (
     <>
-      {issues.length === 0 ? (
+      {!health.data.checked ? <Link to="/system/status">Systemprüfung öffnen</Link> : issues.length === 0 ? (
         <div className="health-ok">
           <CheckCircle2 size={20} /> Keine Probleme gefunden
         </div>
@@ -253,7 +254,7 @@ function HealthWidget() {
           {issues.map((i, n) => (
             <li key={n} className={`issue issue-${i.level}`}>
               {i.level === "error" || i.level === "warning" ? <AlertTriangle size={16} /> : <Info size={16} />}
-              <span>{i.message}</span>
+              <IssueHelp issue={i} />
               <Badge tone="muted">{i.source}</Badge>
             </li>
           ))}
@@ -345,8 +346,8 @@ function DiskWidget() {
 
 // ------------------------------------------------------------------ recently added (poster rail)
 function RecentlyAddedWidget() {
-  const movies = useMovies();
-  const series = useSeriesList();
+  const movies = useSummary("movies");
+  const series = useSummary("series");
   const now = useNow(60_000);
   if (!movies.data || !series.data) return <Skeleton lines={4} />;
   const items = [
@@ -442,25 +443,44 @@ function IndexersWidget() {
 
 // ------------------------------------------------------------------ weekly activity chart
 function ActivityChartWidget() {
-  const { data } = useQuery({ queryKey: ["stats", 12], queryFn: () => api.stats(12), staleTime: 300_000 });
+  const { data, error } = useQuery({ queryKey: ["activityStats"], queryFn: api.activityStats, staleTime: 300_000 });
+  if (error) return <ErrorBox error={error} />;
   if (!data) return <Skeleton lines={5} />;
-  const max = Math.max(1, ...data.weeks.map((w) => Math.max(w.grabs, w.imports)));
+  const max = Math.max(1, ...data.weeks.map((w) => Math.max(w.grabs, w.imports + w.upgrades)));
+  const total = (key: "grabs" | "imports" | "upgrades" | "failed") =>
+    data.weeks.reduce((sum, w) => sum + w[key], 0);
+  const first = data.sizes[0], last = data.sizes[data.sizes.length - 1];
+  const delta = last.bytes - first.bytes;
+  const min = Math.min(...data.sizes.map(s => s.bytes));
+  const spread = Math.max(...data.sizes.map(s => s.bytes)) - min;
+  const duration = Date.parse(last.date) - Date.parse(first.date);
   return (
     <>
-      <div className="week-chart" role="img" aria-label="Grabs und Importe pro Woche">
+      <div className="week-chart" role="img" aria-label="Downloadaufträge und Importe der letzten zwölf Kalenderwochen">
         {data.weeks.map((w, i) => (
-          <div key={w.week} className="week-col" data-tip={`Woche ab ${fmtDate(w.week)}: ${w.grabs} Grabs · ${w.imports} Importe`}>
+          <div key={w.week} className="week-col" data-tip={`Ab ${fmtDate(w.week)} · ${w.grabs} Aufträge · ${w.imports} neue Dateien · ${w.upgrades} Upgrades`}>
             <div className="week-bars">
-              <span className="week-bar grabs" style={{ height: `${(100 * w.grabs) / max}%`, "--i": i } as CSSProperties} />
-              <span className="week-bar imports" style={{ height: `${(100 * w.imports) / max}%`, "--i": i } as CSSProperties} />
+              <span className="week-bar grabs" style={{ height: `${100 * w.grabs / max}%`, "--i": i } as CSSProperties} />
+              <span className="week-bar imports" style={{ height: `${100 * (w.imports + w.upgrades) / max}%`, "--i": i } as CSSProperties} />
             </div>
             <span className="week-label">{fmtDate(w.week).slice(0, 6)}</span>
           </div>
         ))}
       </div>
       <div className="chart-legend">
-        <span className="lg-dot lg-grabs">Grabs</span>
-        <span className="lg-dot lg-imports">Importe</span>
+        <span className="lg-dot lg-grabs">{total("grabs")} Aufträge</span>
+        <span className="lg-dot lg-imports">{total("imports") + total("upgrades")} Importe</span>
+      </div>
+      <p className="small">{total("upgrades")} Upgrades in den Importen enthalten · {total("failed")} fehlgeschlagene Downloads</p>
+      <div className="library-trend">
+        <strong>Bibliotheksgröße · {fmtSize(last.bytes)}</strong>
+        {duration > 0 ? <>
+          <svg viewBox="0 0 300 48" preserveAspectRatio="none" role="img" aria-label="Verlauf der erfassten Dateigrößen">
+            <polyline fill="none" stroke="currentColor" strokeWidth="2" vectorEffect="non-scaling-stroke"
+              points={data.sizes.map(s => `${300 * (Date.parse(s.date) - Date.parse(first.date)) / duration},${spread ? 46 - 44 * (s.bytes - min) / spread : 24}`).join(" ")} />
+          </svg>
+          <div className="small muted">{delta > 0 ? "+" : delta < 0 ? "−" : ""}{fmtSize(Math.abs(delta))} seit {fmtDate(first.date)}</div>
+        </>: <div className="small muted">Der Verlauf erscheint, sobald Messwerte für zwei Tage vorliegen.</div>}
       </div>
     </>
   );
@@ -476,7 +496,7 @@ export const WIDGETS: WidgetDef[] = [
   { type: "library", title: "Vollständigkeit", description: "Wie viel der Bibliothek schon als Datei vorliegt", icon: PieChart, sizes: ["s", "m", "l"], defaultSize: "m", Component: LibraryWidget },
   { type: "disk", title: "Speicherplatz", description: "Belegung der Stammordner", icon: HardDrive, link: { to: "/system/status", label: "Status" }, sizes: ["s", "m", "l", "xl"], defaultSize: "m", Component: DiskWidget },
   { type: "health", title: "Health", description: "Probleme mit Indexern, Clients und Ordnern", icon: HeartPulse, link: { to: "/system/status", label: "System" }, sizes: ["s", "m", "l", "xl"], defaultSize: "m", Component: HealthWidget },
-  { type: "activityChart", title: "Aktivität", description: "Grabs und Importe der letzten 12 Wochen", icon: BarChart3, link: { to: "/stats", label: "Statistik" }, sizes: ["m", "l", "xl", "full"], defaultSize: "l", Component: ActivityChartWidget },
+  { type: "activityChart", title: "Aktivität", description: "Downloadaufträge, Importe, Upgrades und Bibliotheksgröße", icon: BarChart3, link: { to: "/stats", label: "Statistik" }, sizes: ["m", "l", "xl", "full"], defaultSize: "l", Component: ActivityChartWidget },
   { type: "recent", title: "Zuletzt importiert", description: "Die letzten Importe und Upgrades", icon: Activity, link: { to: "/activity/history", label: "Verlauf" }, sizes: ["m", "l", "xl", "full"], defaultSize: "l", Component: RecentWidget },
   { type: "indexers", title: "Indexer-Kontingente", description: "API- und Grab-Limits deiner Indexer", icon: Rss, link: { to: "/indexers", label: "Indexer" }, sizes: ["m", "l", "xl", "full"], defaultSize: "full", Component: IndexersWidget },
 ];

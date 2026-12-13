@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import or_
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ...core import decision as dec
@@ -27,6 +27,64 @@ from ...services.grab import GrabError, grab
 from ..deps import apply, get_or_404, require_auth
 
 router = APIRouter(prefix="/api/v1", dependencies=[Depends(require_auth)])
+
+
+LibraryKind = Literal["movies", "series"]
+
+
+@router.get("/library/{kind}")
+def library_index(kind: LibraryKind, search: str = "", filter: Literal["all", "monitored", "missing", "have"] = "all",
+                  sort: Literal["title", "year", "added"] = "title", limit: int | None = Query(None, ge=1, le=100),
+                  db: Session = Depends(get_db)):
+    """Lightweight ordered directory for selection, search and virtual scrolling."""
+    model = Movie if kind == "movies" else Series
+    cols = [model.id, model.title, model.year]
+    if limit:
+        cols.extend([model.added, model.images])
+    q = db.query(*cols)
+    term = search.strip().casefold()
+    if term:
+        aliases = func.json_each(model.alt_titles).table_valued("value")
+        alias_match = select(1).select_from(aliases).where(func.instr(func.mc_fold(aliases.c.value), term) > 0).exists()
+        q = q.filter(or_(func.instr(func.mc_fold(model.title), term) > 0,
+                         func.instr(func.mc_fold(model.original_title), term) > 0, alias_match))
+    if filter == "monitored":
+        q = q.filter(model.monitored.is_(True))
+    elif filter in ("missing", "have"):
+        if kind == "movies":
+            q = q.filter(Movie.file_id.isnot(None)) if filter == "have" else q.filter(
+                Movie.monitored.is_(True), Movie.file_id.is_(None))
+        else:
+            episodes = select(Episode.series_id).where(Episode.season > 0)
+            if filter == "missing":
+                episodes = episodes.where(Episode.monitored.is_(True), Episode.air_date_utc <= utcnow(),
+                                          Episode.file_id.is_(None))
+            else:
+                episodes = episodes.where(Episode.file_id.isnot(None))
+            q = q.filter(Series.id.in_(episodes))
+    if term and limit:
+        q = q.order_by((func.instr(func.mc_fold(model.title), term) == 1).desc())
+    order = {"title": func.mc_fold(func.coalesce(func.nullif(model.sort_title, ""), model.title)),
+             "year": model.year.desc(), "added": model.added.desc()}
+    q = q.order_by(order[sort], model.id)
+    if limit:
+        q = q.limit(limit)
+    return [dict(row._mapping) for row in q]
+
+
+@router.post("/library/{kind}/details")
+def library_details(kind: LibraryKind, ids: list[int], db: Session = Depends(get_db)):
+    if len(ids) > 100:
+        raise HTTPException(422, "Maximal 100 Einträge pro Abruf")
+    if not ids:
+        return []
+    if kind == "movies":
+        rows = {m.id: library.movie_to_dict(m) for m in db.query(Movie).filter(Movie.id.in_(ids))}
+    else:
+        stats = library.series_stats(db, ids)
+        rows = {s.id: library.series_to_dict(s, stats.get(s.id), with_seasons=False)
+                for s in db.query(Series).filter(Series.id.in_(ids))}
+    return [rows[i] for i in ids if i in rows]
 
 
 # ========================================================================================= lookup
@@ -218,7 +276,7 @@ def delete_movie_file(mid: int, db: Session = Depends(get_db)):
 def movie_releases(mid: int, db: Session = Depends(get_db)):
     m = get_or_404(db, Movie, mid)
     res = search_svc.search_movie(db, m, manual=True)
-    return {"releases": [d.to_dict() for d in res["decisions"]], "errors": res["errors"], "indexers": res["indexers"]}
+    return {"releases": dec.explain_ranking(res["decisions"]), "errors": res["errors"], "indexers": res["indexers"]}
 
 
 @router.get("/movies/{mid}/history")
@@ -369,7 +427,7 @@ def series_releases(sid: int, season: Optional[int] = None, episode_id: Optional
     if not eps:
         raise HTTPException(404, "Keine Episoden")
     res = search_svc.search_episodes(db, s, eps, manual=True)
-    return {"releases": [d.to_dict() for d in res["decisions"]], "errors": res["errors"], "indexers": res["indexers"]}
+    return {"releases": dec.explain_ranking(res["decisions"]), "errors": res["errors"], "indexers": res["indexers"]}
 
 
 @router.get("/series/{sid}/history")
@@ -483,6 +541,11 @@ def manual_import_scan(path: str, db: Session = Depends(get_db)):
     if not os.path.exists(path):
         raise HTTPException(404, "Pfad existiert nicht")
     return importer.scan_for_manual_import(db, path)
+
+
+@router.post("/manualimport/preview")
+def manual_import_preview(items: list[dict], db: Session = Depends(get_db)):
+    return importer.manual_preview(db, items)
 
 
 @router.post("/manualimport")

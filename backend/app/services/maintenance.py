@@ -7,6 +7,7 @@ import re
 import shutil
 from datetime import timedelta
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from . import recycle
@@ -19,7 +20,7 @@ from ..downloadclients.manager import get_client
 from ..indexers import usage
 from ..metadata.manager import MetadataManager
 from ..models import (CustomFormat, DownloadClient, Indexer, IndexerEvent, MediaFile, MetadataCache, Movie, QualityProfile,
-                      QueueItem, RootFolder, Series, utcnow)
+                      QueueItem, RootFolder, Series, Setting, utcnow)
 from .importer import probe_file, video_files
 
 log = logging.getLogger("maintenance")
@@ -264,8 +265,22 @@ def health(db: Session) -> list[dict]:
 
 
 # ======================================================================================== housekeeping
+def record_library_size(db: Session) -> None:
+    key = "_library_size_daily"
+    row = db.get(Setting, key)
+    today = utcnow().date()
+    cutoff = (today - timedelta(days=365)).isoformat()
+    samples = {day: size for day, size in (row.value if row else {}).items() if day >= cutoff}
+    samples[today.isoformat()] = int(db.query(func.sum(MediaFile.size)).scalar() or 0)
+    if row:
+        row.value = samples
+    else:
+        db.add(Setting(key=key, value=samples))
+
+
 def housekeeping(db: Session) -> dict:
     now = utcnow()
+    record_library_size(db)
     max_window = max([i.limit_window_hours or 24 for i in db.query(Indexer).all()] + [24])
     keep = max(timedelta(days=30), timedelta(hours=max_window * 2))
     ev = db.query(IndexerEvent).filter(IndexerEvent.timestamp < now - keep).delete()

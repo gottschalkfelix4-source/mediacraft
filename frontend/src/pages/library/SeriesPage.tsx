@@ -1,12 +1,13 @@
-import { useMemo, useState } from "react";
+import { LibraryWindow } from "./LibraryWindow";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus, Bookmark, BookmarkX, RefreshCw, Tv } from "lucide-react";
-import { useSeriesList, useProfiles, useCommand, useStored } from "../../hooks";
+import { useDirectory, useProfiles, useCommand, useStored } from "../../hooks";
 import { Empty, ErrorBox, Loading, PageHeader, Progress, Badge } from "../../components/ui";
 import { Poster } from "../../components/Media";
 import { fmtDate, fmtSize, SERIES_STATUS_LABELS, SERIES_TYPE_LABELS } from "../../format";
 import { SelectAllBox, SelectionBar, useSelection } from "../../components/MassEditor";
-import { LibraryToolbar, textMatch, type FilterMode, type SortMode, type ViewMode } from "./common";
+import { LibraryToolbar, type FilterMode, type SortMode, type ViewMode } from "./common";
 import type { Series } from "../../types";
 
 export function seriesProgress(s: Series) {
@@ -18,27 +19,19 @@ export function seriesProgress(s: Series) {
 }
 
 export function SeriesPage() {
-  const { data, isLoading, error } = useSeriesList();
   const { data: profiles = [] } = useProfiles();
   const [view, setView] = useStored<ViewMode>("mc-series-view", "grid");
   const [filter, setFilter] = useStored<FilterMode>("mc-series-filter", "all");
   const [sort, setSort] = useStored<SortMode>("mc-series-sort", "title");
   const [search, setSearch] = useState("");
   const [selecting, setSelecting] = useState(false);
-  const sel = useSelection();
+
   const command = useCommand();
 
-  const list = useMemo(() => {
-    let l = (data ?? []).filter((s) => textMatch(search, s.title, s.original_title, ...(s.alt_titles ?? [])));
-    if (filter === "monitored") l = l.filter((s) => s.monitored);
-    if (filter === "missing") l = l.filter((s) => (s.stats?.monitored_aired ?? 0) > (s.stats?.monitored_have ?? 0));
-    if (filter === "have") l = l.filter((s) => (s.stats?.episode_file_count ?? 0) > 0);
-    const r = [...l];
-    if (sort === "title") r.sort((a, b) => (a.sort_title || a.title).localeCompare(b.sort_title || b.title, "de"));
-    if (sort === "year") r.sort((a, b) => (b.year ?? 0) - (a.year ?? 0));
-    if (sort === "added") r.sort((a, b) => (b.added ?? "").localeCompare(a.added ?? ""));
-    return r;
-  }, [data, search, filter, sort]);
+  const { data, isLoading, error } = useDirectory("series", search, filter, sort);
+  const list = data ?? [];
+  const sel = useSelection(list);
+  const filtered = filter !== "all" || !!search.trim();
 
   return (
     <div className="page">
@@ -65,17 +58,17 @@ export function SeriesPage() {
       </LibraryToolbar>
       {isLoading && <Loading />}
       {error ? <ErrorBox error={error} /> : null}
-      {data && data.length === 0 && (
+      {data && data.length === 0 && !filtered && (
         <Empty icon={<Tv size={36} />} title="Noch keine Serien">
           <Link to="/series/add" className="btn btn-primary">
             <Plus size={16} /> Erste Serie hinzufügen
           </Link>
         </Empty>
       )}
-      {data && data.length > 0 && list.length === 0 && <Empty title="Keine Treffer für diesen Filter" />}
+      {data && filtered && list.length === 0 && <Empty title="Keine Treffer für diesen Filter" />}
       {view === "grid" ? (
         <div className="poster-grid">
-          {list.map((s) => {
+          <LibraryWindow kind="series" entries={list}>{(s) => {
             const p = seriesProgress(s);
             return (
               <Link to={`/series/${s.id}`} key={s.id} className={`poster-card ${s.monitored ? "" : "state-unmonitored"}`} title={s.title}>
@@ -90,7 +83,7 @@ export function SeriesPage() {
                 </div>
               </Link>
             );
-          })}
+          }}</LibraryWindow>
         </div>
       ) : (
         list.length > 0 && (
@@ -115,8 +108,7 @@ export function SeriesPage() {
                   <th className="num">Größe</th>
                 </tr>
               </thead>
-              <tbody>
-                {list.map((s) => {
+              <LibraryWindow kind="series" entries={list} table>{(s) => {
                   const p = seriesProgress(s);
                   return (
                     <tr key={s.id} className={sel.ids.has(s.id) ? "row-selected" : ""}>
@@ -150,13 +142,13 @@ export function SeriesPage() {
                       <td className="num">{fmtSize(s.stats?.size_on_disk ?? 0)}</td>
                     </tr>
                   );
-                })}
-              </tbody>
+                }}
+              </LibraryWindow>
             </table>
           </div>
         )
       )}
-      {selecting && <SelectionBar kind="series" ids={sel.ids} onClear={sel.clear} />}
+      {selecting && <SelectionBar kind="series" ids={sel.ids} visible={list} entries={sel.entries} onClear={sel.clear} />}
     </div>
   );
 }

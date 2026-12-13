@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
-import { api, errorMessage } from "./api";
+import { api, errorMessage, type LibraryKind } from "./api";
 import { useToast } from "./components/Toast";
 import { commandLabel } from "./format";
 import { userCommandIds } from "./events";
@@ -9,8 +9,22 @@ import { userCommandIds } from "./events";
 export const useProfiles = () => useQuery({ queryKey: ["profiles"], queryFn: api.profiles, staleTime: 60_000 });
 export const useRootFolders = () => useQuery({ queryKey: ["rootfolders"], queryFn: api.rootFolders, staleTime: 30_000 });
 export const useTags = () => useQuery({ queryKey: ["tags"], queryFn: api.tags, staleTime: 60_000 });
-export const useMovies = () => useQuery({ queryKey: ["movies"], queryFn: api.movies, staleTime: 30_000 });
-export const useSeriesList = () => useQuery({ queryKey: ["series"], queryFn: api.seriesList, staleTime: 30_000 });
+export function useDirectory(kind: LibraryKind, search = "", filter = "all", sort = "title") {
+  const term = useDebounced(search.trim(), 200);
+  return useQuery({
+    queryKey: [kind, "directory", term, filter, sort],
+    queryFn: () => api.directory(kind, { search: term, filter, sort }),
+    staleTime: 30_000, gcTime: 60_000,
+  });
+}
+export function useSummary(kind: LibraryKind, search?: string) {
+  const recent = search === undefined;
+  return useQuery({
+    queryKey: [kind, "summary", search ?? null],
+    queryFn: () => api.summary(kind, recent ? { sort: "added", limit: 18 } : { search, limit: 8 }),
+    enabled: recent || !!search, staleTime: 30_000, gcTime: 60_000,
+  });
+}
 export const useQualities = () => useQuery({ queryKey: ["qualities"], queryFn: api.qualities, staleTime: Infinity });
 export const useCustomFormats = () => useQuery({ queryKey: ["customformats"], queryFn: api.customFormats, staleTime: 60_000 });
 export const useSettings = () => useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 30_000 });

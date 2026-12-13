@@ -19,6 +19,7 @@ export function RenameDialog({ load, queryKey, onApply, onClose }: { load: () =>
           {!!data?.length && (
             <button
               className="btn btn-primary"
+              disabled={data.some((r) => !!r.conflict)}
               onClick={() => {
                 onApply();
                 onClose();
@@ -43,7 +44,7 @@ export function RenameDialog({ load, queryKey, onApply, onClose }: { load: () =>
             <li key={r.file_id}>
               <div className="rename-old mono">{r.existing}</div>
               <ArrowRight size={14} className="muted" />
-              <div className="rename-new mono">{r.new}</div>
+              <div className="rename-new mono">{r.new}{r.conflict && <div className="alert alert-error">{r.conflict}</div>}</div>
             </li>
           ))}
         </ul>

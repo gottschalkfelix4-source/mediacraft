@@ -32,9 +32,16 @@ class Blackhole(BaseClient):
     def _id(title: str) -> str:
         return "bh-" + hashlib.sha1(title.encode()).hexdigest()[:16]
 
+    @staticmethod
+    def safe_title(title: str) -> str:
+        return re.sub(r'[\\/:*?"<>|]', "", title)
+
+    def expected_id(self, title: str) -> str:
+        return self._id(self.safe_title(title))
+
     def add(self, req: AddRequest) -> str:
         ext = ".torrent" if self.cfg.kind == "blackhole_torrent" else ".nzb"
-        safe = re.sub(r'[\\/:*?"<>|]', "", req.title)
+        safe = self.safe_title(req.title)
         target = Path(self.settings.get("watch_folder", "")) / f"{safe}{ext}"
         if req.magnet and not req.content:
             target = target.with_suffix(".magnet")

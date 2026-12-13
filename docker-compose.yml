@@ -16,9 +16,12 @@ services:
       - PGID=1000
       - UMASK=002
       - TZ=Europe/Berlin
+      # - MEDIACRAFT_BACKUP_DIR=/backup
       # - MEDIACRAFT_API_KEY=...            # festen API-Key vorgeben (sonst generiert)
     volumes:
       - ./config:/config
+      # - /mnt/remotes/Medienbackup:/backup
+      # - /pfad/zu/db-kopien:/migration:ro
       - /pfad/zu/data:/data
     ports:
       - "7979:7979"

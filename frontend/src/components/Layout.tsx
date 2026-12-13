@@ -1,3 +1,4 @@
+import { SetupGuide } from "./SetupGuide";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -8,7 +9,7 @@ import { api } from "../api";
 import type { Appearance } from "../appearance";
 import { AppearanceMenu } from "./Appearance";
 import { BrandMark } from "./BrandMark";
-import { useMovies, useSeriesList } from "../hooks";
+import { useDebounced, useSummary } from "../hooks";
 import { Poster } from "./Media";
 
 interface NavItem {
@@ -36,6 +37,7 @@ export const SETTINGS_NAV = [
 
 export const SYSTEM_NAV = [
   { to: "/system/status", label: "Status" },
+  { to: "/system/tools", label: "Werkzeuge" },
   { to: "/system/tasks", label: "Aufgaben" },
   { to: "/system/logs", label: "Logs" },
   { to: "/system/backup", label: "Backup" },
@@ -141,7 +143,7 @@ export function Layout({ children, appearance, onLogout, connected, authMethod, 
             )}
           </div>
         </header>
-        <main className="content">{children}</main>
+        <main className="content"><SetupGuide health={health} />{children}</main>
       </div>
     </div>
   );
@@ -176,19 +178,18 @@ function GlobalSearch() {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [sel, setSel] = useState(0);
-  const { data: movies } = useMovies();
-  const { data: series } = useSeriesList();
+  const delayed = useDebounced(q.trim(), 180);
+  const { data: movies } = useSummary("movies", delayed);
+  const { data: series } = useSummary("series", delayed);
   const nav = useNavigate();
   const ref = useRef<HTMLInputElement>(null);
 
   const results = useMemo((): SearchResult[] => {
     const term = q.trim().toLowerCase();
     if (!term) return [];
-    const match = (t: string, o: string | null, alts: string[]) =>
-      t.toLowerCase().includes(term) || (o ?? "").toLowerCase().includes(term) || alts.some((a) => a.toLowerCase().includes(term));
-    const m = (movies ?? []).filter((x) => match(x.title, x.original_title, x.alt_titles ?? [])).map((x) => ({ kind: "movie" as const, id: x.id, title: x.title, year: x.year, poster: x.images?.poster }));
-    const s = (series ?? []).filter((x) => match(x.title, x.original_title, x.alt_titles ?? [])).map((x) => ({ kind: "series" as const, id: x.id, title: x.title, year: x.year, poster: x.images?.poster }));
-    const all = [...m, ...s];
+    const m = (movies ?? []).map((x) => ({ kind: "movie" as const, id: x.id, title: x.title, year: x.year, poster: x.images?.poster }));
+    const s = (series ?? []).map((x) => ({ kind: "series" as const, id: x.id, title: x.title, year: x.year, poster: x.images?.poster }));
+    const all = q.trim() === delayed ? [...m, ...s] : [];
     all.sort((a, b) => {
       const as = a.title.toLowerCase().startsWith(term) ? 0 : 1;
       const bs = b.title.toLowerCase().startsWith(term) ? 0 : 1;
@@ -203,7 +204,7 @@ function GlobalSearch() {
       { kind: "add", media: "series", to: `/series/add?term=${enc}`, title: `„${q.trim()}“ als Serie suchen und hinzufügen` },
     ];
     return [...all.slice(0, 8), ...pages, ...add];
-  }, [q, movies, series]);
+  }, [q, delayed, movies, series]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

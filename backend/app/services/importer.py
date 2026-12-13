@@ -3,11 +3,14 @@ renaming, upgrades (old file -> recycle bin), extra files and history."""
 from __future__ import annotations
 
 import errno
+import hashlib
 import logging
 import os
 import re
 import shutil
+import tempfile
 import threading
+from collections import Counter
 import time
 from pathlib import Path
 from typing import Optional
@@ -97,33 +100,43 @@ def _copy(src: str, dest: str, report) -> None:
 def transfer(src: str, dest: str, mode: str, use_hardlinks: bool = True) -> str:
     """mode: move | copy. Copies try a hardlink first. Returns the method actually used."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    if os.path.exists(dest):
-        os.remove(dest)
+    if os.path.exists(dest) and os.path.samefile(src, dest):
+        return "hardlink"
     tracker = getattr(_tracking, "tracker", None)
     report = tracker.add if tracker and src in tracker.files else None
+    size = os.path.getsize(src)
     if mode == "move":
         try:
-            os.rename(src, dest)  # same filesystem: instant
-            if report:
-                report(os.path.getsize(dest))
-            return "move"
+            os.replace(src, dest)
         except OSError as e:
             if e.errno != errno.EXDEV:
                 raise
-        _copy(src, dest, report)
+        else:
+            if report:
+                report(size)
+            return "move"
+
+    # Stage on the destination filesystem so publication is a single atomic replace.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(dest), prefix=".mc-") as work:
+        staged = os.path.join(work, "incoming")
+        method = "copy"
+        if mode != "move" and use_hardlinks:
+            try:
+                os.link(src, staged)
+                method = "hardlink"
+            except OSError as e:
+                log.debug("Hardlink fehlgeschlagen (%s), kopiere", e)
+        if method == "copy":
+            _copy(src, staged, report)
+        if os.path.getsize(staged) != size:
+            raise OSError("Unvollständige Übertragung")
+        os.replace(staged, dest)
+    if mode == "move":
         os.remove(src)
         return "move"
-    if use_hardlinks:
-        try:
-            os.link(src, dest)
-            if report:
-                report(os.path.getsize(dest))
-            return "hardlink"
-        except OSError as e:
-            if e.errno not in (errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EMLINK, errno.EACCES) and os.name != "nt":
-                log.debug("Hardlink fehlgeschlagen (%s), kopiere", e)
-    _copy(src, dest, report)
-    return "copy"
+    if method == "hardlink" and report:
+        report(size)
+    return method
 
 
 def remove_old(db: Session, f: MediaFile, cfg: dict) -> None:
@@ -524,27 +537,105 @@ def scan_for_manual_import(db: Session, path: str) -> list[dict]:
     return out
 
 
+def _manual_target(db: Session, it: dict):
+    p = parse_path(it["path"])
+    if it.get("quality"):
+        p.quality = it["quality"]
+    if it.get("languages"):
+        p.languages = it["languages"]
+    info = dict(_file_info(p, None), original_file=os.path.basename(it["path"]))
+    ext = os.path.splitext(it["path"])[1].lower()
+    if it.get("movie_id"):
+        movie = db.get(Movie, it["movie_id"])
+        if not movie:
+            raise ImportError_("Film nicht gefunden")
+        dest = os.path.join(movie.path, movie_file_name(db, movie, info, ext))
+        return p, movie, [], dest, [movie.file] if movie.file else []
+    if it.get("series_id") and it.get("episode_ids"):
+        series = db.get(Series, it["series_id"])
+        eps = [db.get(Episode, i) for i in it["episode_ids"]]
+        if not series or any(not e or e.series_id != series.id for e in eps):
+            raise ImportError_("Episodenzuordnung prüfen")
+        dest = episode_dest(db, series, eps, info, ext)
+        return p, series, eps, dest, list({e.file_id: e.file for e in eps if e.file}.values())
+    raise ImportError_("Keine Zuordnung angegeben")
+
+
+def _preview_version(src, dest, old) -> str:
+    # Metadata only: do not read multi-gigabyte videos to validate a preview.
+    state = []
+    for path in [src, dest, *(f.path for f in old)]:
+        try:
+            st = os.stat(path)
+            state.append((str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+        except FileNotFoundError:
+            state.append((str(path), None))
+    return hashlib.sha256(repr(state).encode()).hexdigest()
+
+
+def manual_preview(db: Session, items: list[dict]) -> list[dict]:
+    rows = []
+    reserve = settings_mod.get(db, "media").get("min_free_space_mb", 200) * 1024 * 1024
+    targets = {}
+    volumes = {}
+    for it in items:
+        row = {"path": it.get("path", "")}
+        rows.append(row)
+        try:
+            src = Path(row["path"])
+            if not src.is_file():
+                raise ImportError_("Quelldatei fehlt")
+            p, target, eps, dest, old = _manual_target(db, it)
+            size = src.stat().st_size
+            row.update(destination=dest, quality=p.quality, size=size, version=_preview_version(src, dest, old),
+                       previous=sorted({f.quality for f in old}), exists=os.path.lexists(dest))
+            key = os.path.normcase(os.path.abspath(dest))
+            keys = [("path", key), ("path", os.path.normcase(os.path.abspath(src)))]
+            keys.extend([("episode", e.id) for e in eps] if eps else [("movie", target.id)])
+            for k in keys:
+                if k in targets:
+                    targets[k]["error"] = row["error"] = "Doppelte Quelle oder Zuordnung. Nur eine Datei auswählen."
+                targets[k] = row
+            if row["exists"] and not any(os.path.normcase(os.path.abspath(f.path)) == key for f in old):
+                raise ImportError_("Ziel bereits durch eine andere Datei belegt")
+            if row["exists"] and os.path.samefile(src, dest):
+                raise ImportError_("Quelle und Ziel sind bereits dieselbe Datei")
+            folder = Path(dest).absolute().parent
+            while not folder.exists() and folder.parent != folder:
+                folder = folder.parent
+            device = folder.stat().st_dev
+            if device not in volumes:
+                volumes[device] = [shutil.disk_usage(folder).free, 0]
+            volumes[device][1] += size
+            row["free"] = volumes[device][0]
+            if row["free"] - size <= reserve:
+                raise ImportError_("Speicherplatz inklusive Mindestreserve reicht nicht aus")
+            row["space_warning"] = row["free"] - volumes[device][1] <= reserve
+        except (OSError, ImportError_, ValueError, KeyError, TypeError) as e:
+            row["error"] = str(e)
+    return rows
+
+
 def manual_import(db: Session, items: list[dict], mode: str = "copy") -> list[dict]:
     results = []
-    for it in items:
+    for it, row in zip(items, manual_preview(db, items), strict=True):
         try:
-            p = parse_path(it["path"])
-            if it.get("quality"):
-                p.quality = it["quality"]
-            if it.get("languages"):
-                p.languages = it["languages"]
-            if it.get("movie_id"):
-                movie = db.get(Movie, it["movie_id"])
-                import_movie_file(db, movie, it["path"], p, mode=mode)
-            elif it.get("series_id") and it.get("episode_ids"):
-                series = db.get(Series, it["series_id"])
-                eps = [db.get(Episode, i) for i in it["episode_ids"]]
-                import_episode_file(db, series, [e for e in eps if e], it["path"], p, mode=mode)
+            if row.get("error"):
+                raise ImportError_(row["error"])
+            p, target, eps, dest, old = _manual_target(db, it)
+            if (dest != it.get("expected_destination", dest)
+                    or os.path.lexists(dest) != it.get("expected_exists", row["exists"])
+                    or _preview_version(it["path"], dest, old) != it.get("expected_version", row["version"])):
+                raise ImportError_("Quelle oder Ziel hat sich geändert. Vorschau erneut öffnen.")
+            if eps:
+                import_episode_file(db, target, eps, it["path"], p, mode=mode)
             else:
-                raise ImportError_("Keine Zuordnung angegeben")
+                import_movie_file(db, target, it["path"], p, mode=mode)
+            db.commit()
             results.append({"path": it["path"], "ok": True})
         except Exception as e:
-            results.append({"path": it["path"], "ok": False, "error": str(e)})
+            db.rollback()
+            results.append({"path": row["path"], "ok": False, "error": str(e)})
     return results
 
 
@@ -572,26 +663,60 @@ def rename_preview(db: Session, movie: Movie | None = None, series: Series | Non
             new = episode_dest(db, series, eps, info, os.path.splitext(f.path)[1])
             if os.path.normcase(new) != os.path.normcase(f.path):
                 out.append({"file_id": f.id, "existing": f.path, "new": new})
+    targets = Counter(os.path.normcase(os.path.abspath(r["new"])) for r in out)
+    for r in out:
+        if targets[os.path.normcase(os.path.abspath(r["new"]))] > 1:
+            r["conflict"] = "Mehrere Dateien haben denselben Zielnamen."
+        elif os.path.lexists(r["new"]):
+            r["conflict"] = "Ziel ist bereits belegt."
+        elif not os.path.isfile(r["existing"]):
+            r["conflict"] = "Quelldatei fehlt."
     return out
+
+
+def _rename_exclusive(src: str, dest: str) -> None:
+    # Unlike rename on POSIX, link never overwrites a concurrent arrival.
+    try:
+        os.link(src, dest)
+    except FileExistsError:
+        raise
+    except OSError:
+        with open(src, "rb") as source, open(dest, "xb") as target:
+            try:
+                shutil.copyfileobj(source, target, 8 << 20)
+                target.flush()
+                shutil.copystat(src, dest)
+            except OSError:
+                target.close()
+                os.unlink(dest)
+                raise
+    os.unlink(src)
 
 
 def rename_apply(db: Session, movie: Movie | None = None, series: Series | None = None) -> int:
     n = 0
-    for r in rename_preview(db, movie, series):
+    plan = rename_preview(db, movie, series)
+    for r in plan:
+        if r.get("conflict"):
+            raise ImportError_(f"{r['conflict']} {r['new']}")
+    for r in plan:
         f = db.get(MediaFile, r["file_id"])
         try:
             os.makedirs(os.path.dirname(r["new"]), exist_ok=True)
-            shutil.move(r["existing"], r["new"])
+            _rename_exclusive(r["existing"], r["new"])
             old_dir = os.path.dirname(r["existing"])
             f.path = r["new"]
             n += 1
             db.add(History(event="renamed", media_type="movie" if movie else "series",
                            movie_id=movie.id if movie else None, series_id=series.id if series else None,
                            source_title=os.path.basename(r["existing"]), data=r))
-            if not os.listdir(old_dir):
+            db.commit()  # retain earlier successful renames if a later target appears
+            try:
                 os.rmdir(old_dir)
+            except OSError:
+                pass
         except OSError as e:
-            log.warning("Umbenennen fehlgeschlagen: %s", e)
+            raise ImportError_(f"Umbenennen fehlgeschlagen: {e}") from e
     db.flush()
     if n:
         target = movie or series

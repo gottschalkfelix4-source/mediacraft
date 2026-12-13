@@ -19,6 +19,8 @@ engine = create_engine(
 
 @event.listens_for(engine, "connect")
 def _sqlite_pragmas(dbapi_conn, _record):
+    # SQLite's built-in lower() only handles ASCII. Search decoded aliases too.
+    dbapi_conn.create_function("mc_fold", 1, lambda text: (text or "").casefold(), deterministic=True)
     cur = dbapi_conn.cursor()
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA synchronous=NORMAL")

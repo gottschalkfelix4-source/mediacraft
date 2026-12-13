@@ -1,3 +1,4 @@
+import { IssueHelp } from "../../components/SetupGuide";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, CheckCircle2, AlertTriangle, Info, HardDrive } from "lucide-react";
 import { api, errorMessage } from "../../api";
@@ -43,7 +44,8 @@ export function StatusPage() {
       >
         {health.isLoading && <Loading />}
         {health.error ? <ErrorBox error={health.error} /> : null}
-        {health.data && health.data.issues.length === 0 && (
+        {health.data && !health.data.checked && <p>Noch keine Systemprüfung durchgeführt.</p>}
+        {health.data?.checked && health.data.issues.length === 0 && (
           <div className="health-ok">
             <CheckCircle2 size={18} /> Alles in Ordnung
           </div>
@@ -53,7 +55,7 @@ export function StatusPage() {
             {health.data.issues.map((i, n) => (
               <li key={n} className={`issue issue-${i.level}`}>
                 {i.level === "info" ? <Info size={16} /> : <AlertTriangle size={16} />}
-                <span>{i.message}</span>
+                <IssueHelp issue={i} />
                 <Badge tone="muted">{i.source}</Badge>
               </li>
             ))}

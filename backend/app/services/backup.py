@@ -6,14 +6,17 @@ because the open database cannot be swapped underneath the running process.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
 import zipfile
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -23,7 +26,6 @@ log = logging.getLogger("backup")
 
 KINDS = ("manual", "scheduled", "migration", "restore")
 _NAME = re.compile(r"^mediacraft_(manual|scheduled|migration|restore)_\d{8}_\d{6}(_\d+)?\.zip$")
-SQLITE_MAGIC = b"SQLite format 3\x00"
 
 
 def backup_dir() -> Path:
@@ -97,17 +99,32 @@ def backup_file(name: str) -> Path:
     return _path(name)
 
 
-def validate(data: bytes) -> None:
+def unpack_checked(source, db_path: Path) -> bytes | None:
+    """Validate the entire candidate before changing either live file."""
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            names = set(z.namelist())
-            if "mediacraft.db" not in names:
-                raise ValueError("Die Datei enthält keine mediacraft.db")
-            with z.open("mediacraft.db") as f:
-                if f.read(16) != SQLITE_MAGIC:
-                    raise ValueError("mediacraft.db im Backup ist keine SQLite-Datenbank")
-    except zipfile.BadZipFile as e:
-        raise ValueError("Keine gültige ZIP-Datei") from e
+        with zipfile.ZipFile(source) as z:
+            names = z.namelist()
+            if names.count("mediacraft.db") != 1 or names.count("config.json") > 1:
+                raise ValueError("Backup enthält fehlende oder doppelte Dateien")
+            cfg = z.read("config.json") if "config.json" in names else None
+            if cfg is not None and not isinstance(json.loads(cfg.decode("utf-8")), dict):
+                raise ValueError("Ungültige config.json")
+            with z.open("mediacraft.db") as src, db_path.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+        with closing(sqlite3.connect(db_path.as_uri() + "?immutable=1", uri=True)) as db:
+            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("Integritätsprüfung der Datenbank fehlgeschlagen")
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"movies", "series", "settings", "queue"} <= tables:
+                raise ValueError("Keine MediaCraft-Datenbank")
+        return cfg
+    except (zipfile.BadZipFile, sqlite3.DatabaseError, UnicodeError, json.JSONDecodeError) as e:
+        raise ValueError("Beschädigtes Backup oder ungültige Konfiguration") from e
+
+
+def validate(data: bytes) -> None:
+    with tempfile.TemporaryDirectory(dir=config.CONFIG_DIR) as work:
+        unpack_checked(io.BytesIO(data), Path(work) / "check.db")
 
 
 def stage_restore(data: bytes) -> None:
@@ -144,9 +161,34 @@ def prune(retention_days: int) -> int:
     return removed
 
 
+def mirror(name: str) -> None:
+    """Copy only to an explicitly configured existing mount. Never prune remote copies."""
+    target = os.getenv("MEDIACRAFT_BACKUP_DIR")
+    if not target:
+        return
+    folder = Path(target)
+    if not folder.is_absolute() or not folder.is_dir() or folder.resolve() == backup_dir().resolve():
+        raise ValueError("Externes Backupziel fehlt oder ist ungültig. Lokales Backup bleibt erhalten.")
+    source = _path(name)
+    final = folder / name
+    if final.exists():
+        raise FileExistsError("Externes Backup existiert bereits")
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False, suffix=".partial") as f:
+        tmp = Path(f.name)
+    try:
+        shutil.copyfile(source, tmp)
+        with source.open("rb") as a, tmp.open("rb") as b:
+            if hashlib.file_digest(a, "sha256").digest() != hashlib.file_digest(b, "sha256").digest():
+                raise OSError("Backup-Prüfsumme stimmt nicht überein")
+        tmp.replace(final)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def scheduled_backup(db) -> dict:
     from ..core import settings as settings_mod
 
     cfg = settings_mod.get(db, "backup")
     info = create_backup("scheduled")
+    mirror(info["name"])
     return {"backup": info["name"], "pruned": prune(int(cfg.get("retention_days") or 0))}

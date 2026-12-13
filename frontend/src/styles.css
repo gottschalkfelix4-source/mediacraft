@@ -2064,3 +2064,55 @@ tr.rel-details td { background: var(--bg-elev-2); font-size: 12.5px; }
   transition-duration: 0.001ms !important;
 }
 .bulk-list { max-height: 220px; overflow-y: auto; margin: 0 0 10px; padding-left: 18px; }
+
+/* Guided setup, diagnostics and manual import */
+.setup-open { margin-bottom: 12px; }
+.setup-guide { padding: 16px; margin-bottom: 20px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elev); }
+.setup-line, .setup-guide ol { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.setup-line { justify-content: space-between; }
+.setup-guide ol { list-style: none; margin: 12px 0; padding: 0; }
+.setup-guide li a { display: inline-flex; gap: 6px; align-items: center; }
+.setup-guide li svg { color: var(--success); }
+.setup-guide p { margin: 8px 0 16px; }
+.issue-help { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.issue-help > div + div { margin-top: 4px; }
+.import-check, .library-trend { border-top: 1px solid var(--border); padding: 12px 0; display: grid; gap: 6px; overflow-wrap: anywhere; }
+.library-trend svg { display: block; width: 100%; height: 48px; color: var(--accent-text); }
+
+@media (max-width: 720px) {
+  .content, .page, .settings-page, .card-header, .card-actions, .card-body, .modal-body, .field { min-width: 0; }
+  .content .btn, .modal .btn, .content .icon-btn, .modal .icon-btn, .subnav-link,
+  .settings-page .toggle, .setup-guide a, .setup-guide button { min-height: 44px; }
+  .content .icon-btn, .modal .icon-btn { min-width: 44px; }
+  .settings-page :is(input:not([type="checkbox"]), select, textarea), .modal :is(input:not([type="checkbox"]), select, textarea) { font-size: 16px; max-width: 100%; }
+  .settings-page .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .subnav { flex-wrap: nowrap; overflow-x: auto; }
+  .subnav-link { flex: none; display: inline-flex; align-items: center; }
+  .modal-footer, .selection-bar, .save-bar, .chart-legend { flex-wrap: wrap; }
+  .issue { flex-wrap: wrap; }
+  .issue-help { flex-basis: 70%; }
+  .setup-guide ol { gap: 0 12px; }
+  .manual-import, .manual-import tbody { display: block; }
+  .manual-import thead { display: block; }
+  .manual-import thead th:not(:first-child) { display: none; }
+  .manual-import thead th:first-child { width: auto; position: static; }
+  .manual-import thead th:first-child::after { content: " Alle auswählen"; }
+  .manual-import tbody tr { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; border-top: 1px solid var(--border); padding: 8px 0; }
+  .manual-import tbody td { border: 0; min-width: 0; overflow-wrap: anywhere; }
+  .manual-import tbody td:nth-child(n+3) { grid-column: 1 / -1; display: grid; gap: 4px; }
+  .manual-import tbody td:nth-child(3)::before { content: "Typ"; }
+  .manual-import tbody td:nth-child(4)::before { content: "Zuordnung"; }
+  .manual-import tbody td:nth-child(5)::before { content: "Qualität"; }
+  .manual-import tbody td:nth-child(6)::before { content: "Sprachen"; }
+  .manual-import .select, .manual-import .mi-target { width: 100%; min-width: 0; max-width: none; }
+  .manual-import input[type="checkbox"] { width: 22px; height: 22px; }
+  .releases .rel-title { min-width: 175px; }
+  .releases td.actions { position: sticky; right: 0; background: var(--bg-elev); }
+  .releases .link-btn { text-align: left; }
+  .table-wrap { overscroll-behavior-x: contain; }
+  .table-wrap .table:not(.manual-import) td { padding-top: 12px; padding-bottom: 12px; }
+}
+
+.migration-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; min-width: 0; border: 0; padding: 0; }
+.migration-fields > * { max-width: 100%; }
+.import-check summary { cursor: pointer; }

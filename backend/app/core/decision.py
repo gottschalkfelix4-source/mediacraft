@@ -15,7 +15,7 @@ from . import settings as settings_mod
 from .parser import (ParsedRelease, find_absolute, has_episode_info, normalize_title, parse, title_variants,
                      with_absolute)
 
-ACTIVE_QUEUE = ("grabbed", "queued", "downloading", "paused", "completed", "importing", "warning", "import_blocked")
+ACTIVE_QUEUE = ("submitting", "grabbed", "queued", "downloading", "paused", "completed", "importing", "warning", "import_blocked")
 
 
 @dataclass
@@ -64,6 +64,27 @@ class Decision:
             "format_score": self.format_score, "formats": self.formats, "language_match": self.language_match,
             "episode_ids": self.episode_ids, "movie_id": self.movie_id, "series_id": self.series_id,
         }
+
+
+def explain_ranking(ranked: list[Decision]) -> list[dict]:
+    """Explain the first differing component of the actual search ordering."""
+    labels = ("Bevorzugte Sprache", "Höherer Qualitätsrang im Profil", "Neuere Release-Revision",
+              "Mehr Punkte für Custom Formats", "Mehr abgedeckte Episoden", "Höhere Indexer-Priorität",
+              "Bessere Verfügbarkeit", "Jüngerer Torrent")
+    rows = [d.to_dict() for d in ranked]
+    approved = [d for d in ranked if d.approved]
+    for i in range(len(approved)):
+        if len(approved) == 1:
+            rows[i]["ranking"] = "Einziger akzeptierter Treffer"
+            continue
+        winner, other = approved[0], approved[i or 1]
+        reason = next((label for label, a, b in zip(labels, winner.sort_key(), other.sort_key(), strict=True)
+                       if a != b), None)
+        if reason:
+            rows[i]["ranking"] = ("Vorteil gegenüber Platz 2 · " if i == 0 else "Vorteil von Platz 1 · ") + reason
+        else:
+            rows[i]["ranking"] = "Gleich bewertet wie Platz " + ("2" if i == 0 else "1")
+    return rows
 
 
 class Context:

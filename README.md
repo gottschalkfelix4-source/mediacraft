@@ -221,6 +221,43 @@ Anschließend unter *Docker → Container hinzufügen* bei *Vorlage* unter **Ben
 | PUID / PGID | `99` / `100` (nobody:users) |
 | UMASK / TZ | `002` / `Europe/Berlin` |
 
+## Werkzeuge für die Bibliothek
+
+Unter **System → Werkzeuge** findest du die Speicherprognose, Dateiprüfungen, Indexer-Auswertung,
+Medienserver und den Import aus anderen Bibliotheken.
+
+- Die Prognose zieht pro Dateisystem die vollständigen Größen aktiver Aufträge und die Mindestreserve ab.
+  Mehrere Ordner auf demselben Laufwerk teilen sich die Prognose. Downloads, Entpacken und externe
+  Schreibvorgänge können zusätzlichen Platz beanspruchen.
+- Die Duplikatsuche vergleicht erfasste Dateien gleicher Größe per SHA-256. Hardlinks werden einmal gezählt.
+  Die separate FFmpeg-Prüfung dekodiert die erste Videospur und die Audiospuren. Beide Prüfungen starten
+  manuell und ändern keine Medien. Bei großen Bibliotheken empfiehlt sich eine ruhige Zeit.
+- Die Erfolgsquote berücksichtigt abgeschlossene Aufträge der letzten 30 Tage mit Indexername und
+  Download-ID. Ein erfolgreicher Import oder ein Upgrade zählt pro ID einmal, auch bei Staffelpaketen.
+- Aktive Plex-, Jellyfin- und Emby-Ziele aus den Benachrichtigungen lassen sich einzeln aktualisieren.
+  Die Rückmeldung bestätigt die Annahme der Anfrage.
+
+### Sicherung auf einer Netzfreigabe
+
+Binde die Freigabe auf dem Docker-Host ein und stelle den Ordner im Container unter `/backup` bereit.
+Setze `MEDIACRAFT_BACKUP_DIR=/backup` wie im Compose-Beispiel. Prüfe, dass die Freigabe verbunden und
+für den Containerbenutzer beschreibbar ist. Manuelle und geplante ZIP-Sicherungen werden zusätzlich
+kopiert und per SHA-256 überprüft. Bei einem Fehler bleibt das lokale Archiv erhalten. Externe Kopien
+werden nicht automatisch gelöscht. Beschränke den Zugriff auf die Freigabe, da die Archive Zugangsdaten
+enthalten. Für eine Wiederherstellung kannst du das ZIP unter **System → Backup** hochladen.
+
+### Sonarr und Radarr
+
+Stelle eine konsistente, entpackte SQLite-Sicherung als `/migration/sonarr.db` oder
+`/migration/radarr.db` schreibgeschützt bereit. Verwende keine laufende Datenbank mit offenen WAL-Dateien.
+Pausiere automatische Suchen bis zur Kontrolle. Wähle Quelle, Zielordner und Profil und prüfe die Vorschau.
+Jeder Titel erhält unter dem Zielordner den letzten Ordnernamen seines bisherigen Pfades. Bereits bekannte
+IDs und belegte Titelpfade werden übersprungen. Vor der Übernahme erstellt MediaCraft ein lokales Backup.
+Erreichbare Videos aus MovieFiles und EpisodeFiles werden anhand ihrer relativen Pfade verknüpft.
+Medien werden weder verschoben noch kopiert. Prüfe anschließend die Zuordnung und starte bei Bedarf
+Dateiscan und Metadatenaktualisierung. Quellprofile, Tags, Dienste, Verlauf und Zugangsdaten werden
+nicht übernommen.
+
 ## Ersteinrichtung
 
 1. **Root-Folder anlegen** – unter *Einstellungen → Medienverwaltung* je einen Ordner für Filme und Serien
@@ -322,7 +359,7 @@ und lassen sich unter *System → Backup* erstellen, herunterladen und wiederher
 ```bash
 cd backend
 python -m venv .venv
-.venv/bin/pip install -r requirements.txt pytest ruff        # Windows: .venv\Scripts\pip
+.venv/bin/pip install -r requirements.txt pytest httpx2==2.18.1 ruff        # Windows: .venv\Scripts\pip
 MEDIACRAFT_CONFIG_DIR=./config .venv/bin/python -m app.main  # http://localhost:7979, API-Doku unter /api/docs
 .venv/bin/python -m pytest -q
 .venv/bin/ruff check app tests
@@ -335,6 +372,8 @@ cd frontend
 npm install
 npm run dev
 npm test
+npm run build
+npm run test:browser  # lokales Chrome, simulierte API, alternativ MC_BROWSER=msedge
 ```
 
 **Image lokal bauen:**

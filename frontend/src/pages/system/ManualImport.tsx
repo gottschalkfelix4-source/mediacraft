@@ -1,13 +1,14 @@
+import { Modal } from "../../components/Modal";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderOpen, Search, Import, CheckCircle2, XCircle, AlertTriangle } from "lucide-react";
 import { api, errorMessage } from "../../api";
-import { Card, Empty, Field, Select, Spinner, Badge } from "../../components/ui";
+import { Card, Empty, errorHint, Field, Select, Spinner, Badge } from "../../components/ui";
 import { FileBrowser } from "../../components/FileBrowser";
 import { useToast } from "../../components/Toast";
-import { useMovies, useQualities, useSeriesList, useStored } from "../../hooks";
+import { useDirectory, useQualities, useStored } from "../../hooks";
 import { epCode, fmtSize, langLabel } from "../../format";
-import type { ManualImportItem, ManualImportResult } from "../../types";
+import type { ImportPreview, ManualImportItem, ManualImportResult } from "../../types";
 
 interface Row extends ManualImportItem {
   checked: boolean;
@@ -22,8 +23,8 @@ export function ManualImportPage() {
   const [importing, setImporting] = useState(false);
   const [mode, setMode] = useState<"copy" | "move">("copy");
   const [results, setResults] = useState<ManualImportResult[] | null>(null);
-  const { data: movies = [] } = useMovies();
-  const { data: series = [] } = useSeriesList();
+  const { data: movies = [] } = useDirectory("movies");
+  const { data: series = [] } = useDirectory("series");
   const { data: qualities = [] } = useQualities();
   const toast = useToast();
   const qc = useQueryClient();
@@ -46,20 +47,24 @@ export function ManualImportPage() {
   const valid = (r: Row) => (r.kind === "movie" ? !!r.movie_id : !!r.series_id && r.episode_ids.length > 0);
   const selected = (rows ?? []).filter((r) => r.checked && valid(r));
 
+  const [plan, setPlan] = useState<{ rows: ImportPreview[]; selection: string } | null>(null);
+  const preview = plan?.rows;
+  const items = selected.map((r) => ({
+    path: r.path, movie_id: r.kind === "movie" ? r.movie_id : null,
+    series_id: r.kind === "series" ? r.series_id : null,
+    episode_ids: r.kind === "series" ? r.episode_ids : [],
+    quality: r.quality, languages: r.languages,
+  }));
+  const selection = JSON.stringify([mode, items]);
+  const changed = plan && plan.selection !== selection;
   const run = async () => {
+    if (!preview || changed) return;
     setImporting(true);
     try {
-      const res = await api.manualImport(
-        selected.map((r) => ({
-          path: r.path,
-          movie_id: r.kind === "movie" ? r.movie_id : null,
-          series_id: r.kind === "series" ? r.series_id : null,
-          episode_ids: r.kind === "series" ? r.episode_ids : [],
-          quality: r.quality,
-          languages: r.languages,
-        })),
-        mode,
-      );
+      const res = await api.manualImport(items.map((item, i) => ({
+        ...item, expected_version: preview[i].version, expected_destination: preview[i].destination, expected_exists: preview[i].exists,
+      })), mode);
+      setPlan(null);
       setResults(res);
       const ok = res.filter((r) => r.ok).length;
       if (ok === res.length) toast.success(`${ok} Datei(en) importiert`);
@@ -78,7 +83,7 @@ export function ManualImportPage() {
   return (
     <div className="settings-page">
       <Card title="Manueller Import">
-        <p className="muted">Importiert beliebige Videodateien (z. B. aus einem Download-Ordner) in die Bibliothek. Zuordnung, Qualität und Sprachen lassen sich vor dem Import korrigieren.</p>
+        <p className="muted">Importiert beliebige Videodateien (z. B. aus einem Download-Ordner) in die Bibliothek. Prüfe die Zuordnung und Qualität vor dem Import. Die Vorschau zeigt dir, welche Dateien ersetzt werden.</p>
         <Field label="Ordner oder Datei">
           <form
             className="row gap-sm"
@@ -91,7 +96,7 @@ export function ManualImportPage() {
             <button type="button" className="icon-btn" onClick={() => setBrowse(true)} title="Durchsuchen" aria-label="Durchsuchen">
               <FolderOpen size={17} />
             </button>
-            <button className="btn btn-primary" type="submit" disabled={!path || scanning}>
+            <button className="btn btn-primary" type="submit" disabled={!path || scanning || importing}>
               {scanning ? <Spinner size={14} /> : <Search size={15} />} Scannen
             </button>
           </form>
@@ -112,8 +117,13 @@ export function ManualImportPage() {
                   { value: "move", label: "Verschieben" },
                 ]}
               />
-              <button className="btn btn-primary" onClick={run} disabled={importing || selected.length === 0}>
-                {importing ? <Spinner size={14} /> : <Import size={15} />} {selected.length} importieren
+              <button className="btn btn-primary" onClick={async () => {
+                setImporting(true);
+                try { setPlan({ rows: await api.previewImport(items), selection }); }
+                catch (e) { toast.error("Vorschau fehlgeschlagen", errorMessage(e)); }
+                finally { setImporting(false); }
+              }} disabled={importing || scanning || selected.length === 0}>
+                {importing ? <Spinner size={14} /> : <Import size={15} />} Vorschau ({selected.length})
               </button>
             </>
           }
@@ -192,6 +202,33 @@ export function ManualImportPage() {
             </div>
           )}
         </Card>
+      )}
+
+      {preview && (
+        <Modal title="Import prüfen" size="lg" onClose={() => !importing && setPlan(null)} footer={
+          <>
+            <button className="btn" disabled={importing} onClick={() => setPlan(null)}>Zurück</button>
+            <button className="btn btn-primary" onClick={run}
+              disabled={importing || !!changed || preview.some((p) => p.error) || preview.length !== items.length}>
+              {importing && <Spinner size={14} />} {items.length} {mode === "move" ? "verschieben" : "importieren"}
+            </button>
+          </>
+        }>
+          {changed && <p role="alert">Auswahl geändert. Bitte öffne die Vorschau erneut.</p>}
+          <p>Bis zu <strong>{fmtSize(preview.reduce((sum, p) => sum + (p.size ?? 0), 0))}</strong> für die Videodateien.
+            Bei Hardlinks oder Verschieben auf demselben Laufwerk kann der Bedarf geringer sein.</p>
+          {mode === "move" && <p className="tone-text-warning">Nach dem Verschieben entfällt die Quelldatei.</p>}
+          {preview.map((p) => (
+            <section key={p.path} className="import-check">
+              <div className="muted small break">{p.path}</div>
+              {p.destination && <strong className="break">→ {p.destination}</strong>}
+              {p.quality && <div>{p.previous?.length ? <span className="tone-text-warning">Ersetzt {p.previous.join(", ")} → </span> : "Neu · "}
+                {p.quality} · {fmtSize(p.size)}{p.free != null && ` · ${fmtSize(p.free)} frei`}</div>}
+              {p.space_warning && <div className="tone-text-warning">Für vollständige Kopien aller Dateien reicht der Platz möglicherweise nicht.</div>}
+              {p.error && <div role="alert" className="tone-text-danger">{p.error} {errorHint(p.error)}</div>}
+            </section>
+          ))}
+        </Modal>
       )}
 
       {results && (

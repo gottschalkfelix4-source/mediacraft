@@ -20,13 +20,30 @@ export function Loading({ label = "Lade…" }: { label?: string }) {
   );
 }
 
+export function errorHint(message: string) {
+  if (/ENOSPC|no space left|Speicherplatz/i.test(message))
+    return "Prüfe den freien Platz im Zielordner und die Mindestreserve in der Medienverwaltung.";
+  if (/permission denied|access is denied|nicht beschreibbar|Zugriff verweigert/i.test(message))
+    return "Prüfe die Ordnerrechte für den Containerbenutzer und ob das Volume schreibbar eingebunden ist.";
+  if (/server nicht erreichbar|connection refused|timed? ?out|Zeitüberschreitung/i.test(message))
+    return "Prüfe, ob der Dienst läuft und Host, Port und URL-Basis stimmen. Versuche es danach erneut.";
+  if (/no such file|pfad nicht gefunden|quelldatei fehlt/i.test(message))
+    return "Vergleiche den Pfad im Downloadclient mit dem eingebundenen Pfad in MediaCraft.";
+  if (/zu viele anfragen|429|rate limit/i.test(message))
+    return "Prüfe das Kontingent beim Anbieter und warte bis zum nächsten freien Zeitfenster.";
+  return null;
+}
+
 export function ErrorBox({ error, title = "Fehler beim Laden" }: { error: unknown; title?: string }) {
+  const message = errorMessage(error);
+  const hint = errorHint(message);
   return (
-    <div className="alert alert-error">
+    <div className="alert alert-error" role="alert">
       <AlertTriangle size={18} />
       <div>
         <strong>{title}</strong>
-        <div>{errorMessage(error)}</div>
+        <div>{message}</div>
+        {hint && <div className="mt-sm">{hint}</div>}
       </div>
     </div>
   );

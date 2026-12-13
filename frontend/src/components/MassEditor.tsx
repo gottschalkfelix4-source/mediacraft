@@ -13,17 +13,24 @@ import { Field, Select, Spinner, Toggle } from "./ui";
 export type MassKind = "movie" | "series";
 
 /** Selection state for the library tables. */
-export function useSelection() {
+export function useSelection(visible: Entry[] = []) {
+  const [saved, setSaved] = useState<Entry[]>([]);
   const [ids, setIds] = useState<Set<number>>(new Set());
-  const toggle = (id: number) =>
+  const toggle = (id: number) => {
+    const row = visible.find((x) => x.id === id);
+    if (row) setSaved((prev) => ids.has(id) ? prev.filter((x) => x.id !== id) : [...prev, row]);
     setIds((s) => {
       const n = new Set(s);
       if (n.has(id)) n.delete(id);
       else n.add(id);
       return n;
     });
-  const setAll = (all: number[], on: boolean) => setIds(on ? new Set(all) : new Set());
-  return { ids, toggle, setAll, clear: () => setIds(new Set()) };
+  };
+  const setAll = (all: number[], on: boolean) => {
+    setSaved(on ? visible : []);
+    setIds(on ? new Set(all) : new Set());
+  };
+  return { ids, toggle, setAll, entries: saved, clear: () => setAll([], false) };
 }
 
 export function SelectAllBox({ all, selected, onChange }: { all: number[]; selected: Set<number>; onChange: (on: boolean) => void }) {
@@ -31,7 +38,11 @@ export function SelectAllBox({ all, selected, onChange }: { all: number[]; selec
   return <input type="checkbox" aria-label="Alle auswählen" checked={every} onChange={(e) => onChange(e.target.checked)} />;
 }
 
-export function SelectionBar({ kind, ids, onClear }: { kind: MassKind; ids: Set<number>; onClear: () => void }) {
+type Entry = { id: number; title: string };
+
+export function SelectionBar({ kind, ids, visible, entries, onClear }: {
+  kind: MassKind; ids: Set<number>; visible: Entry[]; entries: Entry[]; onClear: () => void;
+}) {
   const [edit, setEdit] = useState(false);
   const [del, setDel] = useState(false);
   const command = useCommand();
@@ -39,6 +50,9 @@ export function SelectionBar({ kind, ids, onClear }: { kind: MassKind; ids: Set<
   const toast = useToast();
   const list = [...ids];
   if (list.length === 0) return null;
+  const shown = new Set(visible.map((row) => row.id));
+  const names = new Map(entries.map((row) => [row.id, row.title]));
+  const hidden = list.filter((id) => !shown.has(id));
   const search = () => {
     if (kind === "movie") command("movies_search", { movie_ids: list });
     else list.forEach((id) => command("series_search", { series_id: id }));
@@ -47,6 +61,7 @@ export function SelectionBar({ kind, ids, onClear }: { kind: MassKind; ids: Set<
     <>
       <div className="save-bar dirty selection-bar">
         <span className="strong">{list.length} ausgewählt</span>
+        {hidden.length > 0 && <strong role="status">Davon {hidden.length} ausgeblendet</strong>}
         <span className="grow" />
         <button className="btn" onClick={search} title="Für alle ausgewählten Einträge suchen">
           <Search size={15} /> Suchen
@@ -65,6 +80,8 @@ export function SelectionBar({ kind, ids, onClear }: { kind: MassKind; ids: Set<
       {del && (
         <DeleteDialog
           title={`${list.length} ${kind === "movie" ? "Filme" : "Serien"} löschen?`}
+          key={hidden.join(",")}
+          hiddenTitles={hidden.map((id) => names.get(id) ?? `ID ${id}`)}
           path={`${list.length} Einträge`}
           onClose={() => setDel(false)}
           onConfirm={async (deleteFiles, exclude) => {

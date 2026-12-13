@@ -33,23 +33,40 @@ def _apply_pending_restore() -> None:
     pending = CONFIG_DIR / "restore_pending.zip"
     if not pending.exists():
         return
-    import shutil
-    import zipfile
+    import tempfile
 
     try:
         from .services import backup
 
-        if DB_PATH.exists():
-            backup.create_backup("restore")  # the state we are about to overwrite
-        with zipfile.ZipFile(pending) as z:
-            tmp = DB_PATH.with_suffix(".restoring")
-            with z.open("mediacraft.db") as src, open(tmp, "wb") as dst:
-                shutil.copyfileobj(src, dst)
-            for suffix in ("-wal", "-shm"):
-                Path(str(DB_PATH) + suffix).unlink(missing_ok=True)
-            tmp.replace(DB_PATH)
-            if "config.json" in z.namelist():
-                _CONFIG_FILE.write_bytes(z.read("config.json"))
+        with tempfile.TemporaryDirectory(dir=DB_PATH.resolve().parent) as work, \
+                tempfile.TemporaryDirectory(dir=CONFIG_DIR) as cfg_work:
+            staged = Path(work) / "new.db"
+            cfg = backup.unpack_checked(pending, staged)
+            new_cfg = Path(cfg_work) / "config.json"
+            if cfg is not None:
+                new_cfg.write_bytes(cfg)
+            if DB_PATH.exists():
+                backup.create_backup("restore")
+            # Move the old SQLite files together, including any outstanding WAL.
+            saved = []
+            installed = False
+            try:
+                for suffix in ("-wal", "-shm", ""):
+                    original = Path(str(DB_PATH) + suffix)
+                    if original.exists():
+                        old = Path(work) / ("old.db" + suffix)
+                        original.replace(old)
+                        saved.append((original, old))
+                staged.replace(DB_PATH)
+                installed = True
+                if cfg is not None:
+                    new_cfg.replace(_CONFIG_FILE)
+            except Exception:
+                if installed:
+                    DB_PATH.unlink()
+                for original, old in reversed(saved):
+                    old.replace(original)
+                raise
         pending.unlink()
         print("MediaCraft: Backup wiederhergestellt", flush=True)
     except Exception as e:  # keep the old database, but don't retry forever

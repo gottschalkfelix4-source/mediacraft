@@ -178,7 +178,7 @@ export function InteractiveSearch({ title, queryKey, fetcher, onClose }: {
               </tr>
             </thead>
             <tbody>
-              {rows.map(({ d }) => {
+              {rows.map(({ d, i }) => {
                 const k = key(d);
                 const r = d.release;
                 const isOpen = open.has(k);
@@ -200,6 +200,9 @@ export function InteractiveSearch({ title, queryKey, fetcher, onClose }: {
                         <button className="link-btn" onClick={() => setOpen((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; })}>
                           {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />} {r.title}
                         </button>
+                        {d.approved && d.ranking && <div className="rel-reason muted">
+                          <strong>Platz {i + 1}</strong> · {d.ranking}
+                        </div>}
                         {!d.approved && !isOpen && <div className={`rel-reason ${d.temporary ? "tone-text-warning" : "tone-text-danger"}`}>{d.rejections[0]}{d.rejections.length > 1 ? ` (+${d.rejections.length - 1})` : ""}</div>}
                       </td>
                       <td>

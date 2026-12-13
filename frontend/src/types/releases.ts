@@ -59,6 +59,7 @@ export interface ParsedRelease {
 }
 
 export interface Decision {
+  ranking?: string;
   release: Release;
   parsed: ParsedRelease;
   approved: boolean;

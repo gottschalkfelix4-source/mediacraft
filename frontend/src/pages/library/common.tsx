@@ -70,9 +70,3 @@ export function rootFolderOptions(folders: RootFolder[], types: string[]) {
 export function profileOptions(profiles: QualityProfile[]) {
   return profiles.map((p) => ({ value: p.id, label: p.name }));
 }
-
-export function textMatch(term: string, ...titles: (string | null | undefined)[]): boolean {
-  if (!term) return true;
-  const t = term.toLowerCase();
-  return titles.some((x) => (x ?? "").toLowerCase().includes(t));
-}

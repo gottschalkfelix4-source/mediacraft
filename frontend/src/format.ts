@@ -187,6 +187,7 @@ export const HISTORY_EVENT_LABELS: Record<string, string> = {
 };
 
 export const QUEUE_STATUS_LABELS: Record<string, string> = {
+  submitting: "Übergabe unbestätigt",
   grabbed: "Gesendet",
   queued: "Wartend",
   downloading: "Lädt",
@@ -221,6 +222,7 @@ export const COMMAND_LABELS: Record<string, string> = {
   backup: "Backup",
   process_pending: "Zurückgestellte Releases",
   import_lists: "Import-Listen",
+  library_audit: "Dateiprüfung",
   probe_files: "Mediainfo lesen",
   rescore_files: "Scores neu berechnen",
   rescan_movie: "Film neu einlesen",

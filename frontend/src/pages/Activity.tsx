@@ -8,7 +8,6 @@ import { Modal, useConfirm } from "../components/Modal";
 import { useToast } from "../components/Toast";
 import { SelectAllBox, useSelection } from "../components/MassEditor";
 import { useApiMutation, useCommand } from "../hooks";
-import { useEventListener } from "../events";
 import { fmtDateTime, fmtDuration, fmtSize, HISTORY_EVENT_LABELS, langLabel, QUEUE_STATUS_LABELS } from "../format";
 import { HistoryTable } from "./library/HistoryTable";
 import type { QueueItem } from "../types";
@@ -22,11 +21,6 @@ export function ActivityPage() {
   const command = useCommand();
   const queue = useQuery({ queryKey: ["queue"], queryFn: api.queue, refetchInterval: 5000 });
   const pending = useQuery({ queryKey: ["pending"], queryFn: api.pending, refetchInterval: 30_000 });
-  const qc = useQueryClient();
-  useEventListener((m) => {
-    if (m.type === "queue.updated") qc.invalidateQueries({ queryKey: ["queue"] });
-  });
-
   return (
     <div className="page">
       <PageHeader title="Aktivität">

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -10,7 +11,7 @@ from ..core import decision as dec
 from ..core.bencode import info_hash, magnet_hash
 from ..core.events import live_state, publish
 from ..downloadclients.base import AddRequest, ClientError
-from ..downloadclients.manager import get_client, pick_client
+from ..downloadclients.manager import Blackhole, get_client, pick_client
 from ..indexers import newznab
 from ..indexers.newznab import Release
 from ..models import History, Indexer, Movie, QueueItem, Series
@@ -32,6 +33,14 @@ def grab_decision(db: Session, d: dec.Decision, manual: bool = False) -> dict:
 def grab(db: Session, r: Release, *, quality: str, languages: list[str], format_score: int = 0,
          movie_id: Optional[int] = None, series_id: Optional[int] = None, episode_ids: list[int] | None = None,
          manual: bool = False, revision: int = 0) -> dict:
+    # Search, RSS and delayed grabs may already have ranked fallback candidates.
+    # A missing response does not imply the previous candidate was rejected.
+    if not manual and (movie_id or series_id):
+        pending = db.query(QueueItem).filter_by(status="submitting")
+        pending = pending.filter(QueueItem.movie_id == movie_id if movie_id else QueueItem.series_id == series_id)
+        for previous in pending:
+            if movie_id or not episode_ids or not previous.episode_ids or set(episode_ids).intersection(previous.episode_ids):
+                raise GrabError("Vorherige Übergabe an den Downloadclient noch unbestätigt")
     idx = db.get(Indexer, r.indexer_id)
     if not idx:
         raise GrabError("Indexer existiert nicht mehr")
@@ -67,29 +76,40 @@ def grab(db: Session, r: Release, *, quality: str, languages: list[str], format_
     if r.protocol == "usenet" and content and b"<nzb" not in content[:2000].lower():
         raise GrabError("Indexer lieferte keine gültige NZB-Datei")
 
-    db.commit()  # persist the grab event and release the write lock before talking to the client
     client = get_client(client_cfg)
-    req = AddRequest(title=r.title, category=category, content=content, magnet=magnet,
+    # A client can accept a request even when its response never reaches us.
+    # Torrents have an intrinsic ID. NZB clients assign one only after submission.
+    key = (info_hash(content) if content else magnet_hash(magnet or "")) if r.protocol == "torrent" else None
+    if isinstance(client, Blackhole):
+        key = client.expected_id(r.title)
+    token = key or secrets.token_hex(8)
+    title = f"{r.title}.mc-{token}" if r.protocol == "usenet" and not key else r.title
+    req = AddRequest(title=title, category=category, content=content, magnet=magnet,
                      seed_ratio=idx.seed_ratio, seed_time=idx.seed_time,
-                     filename=f"{r.title}.{'torrent' if r.protocol == 'torrent' else 'nzb'}")
-    try:
-        download_id = client.add(req)
-    except ClientError as e:
-        raise GrabError(f"{client_cfg.name}: {e}") from e
-
-    item = QueueItem(download_client_id=client_cfg.id, download_id=download_id.lower() if r.protocol == "torrent" else download_id,
+                     filename=f"{title}.{'torrent' if r.protocol == 'torrent' else 'nzb'}")
+    item = QueueItem(download_client_id=client_cfg.id, download_id=f"pending:{token}",
                      protocol=r.protocol, title=r.title, media_type=media_type, movie_id=movie_id, series_id=series_id,
                      episode_ids=episode_ids or [], quality=quality, languages=languages, format_score=format_score,
                      indexer_id=idx.id, indexer_name=idx.name, guid=r.guid, size=r.size, size_left=r.size,
-                     status="grabbed", manual=manual)
+                     status="submitting", manual=manual, messages=["Bestätigung des Downloadclients ausstehend"])
     db.add(item)
+    db.commit()
+    try:
+        download_id = client.add(req)
+    except ClientError as e:
+        item.messages = [f"Übergabe nicht bestätigt: {e}. Client prüfen und ggf. Eintrag entfernen."]
+        db.commit()
+        raise GrabError(f"{client_cfg.name}: {e}") from e
+    item.download_id = download_id.lower() if r.protocol == "torrent" else download_id
+    item.status = "grabbed"
+    item.messages = []
     db.add(History(event="grabbed", media_type=media_type, movie_id=movie_id, series_id=series_id,
                    episode_ids=episode_ids or [], source_title=r.title, quality=quality, indexer=idx.name,
                    download_client=client_cfg.name, download_id=item.download_id,
                    data={"size": r.size, "guid": r.guid, "info_url": r.info_url, "protocol": r.protocol,
                          "languages": languages, "format_score": format_score, "manual": manual,
                          "info_hash": r.info_hash or (magnet_hash(magnet) if magnet else None), "revision": revision}))
-    db.flush()
+    db.commit()
     name = target.title if target else r.title
     log.info("Grabbed '%s' von %s → %s", r.title, idx.name, client_cfg.name)
     live_state["active_downloads"] = True  # poll the client quickly from now on
