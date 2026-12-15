@@ -335,6 +335,7 @@ MediaCraft ihn zu einem Eintrag zusammen, damit das Limit gemeinsam gezählt wir
 | Homepage | Widget-Typ `sonarr` mit `http://mediacraft:7979/sonarr`, Typ `radarr` mit `http://mediacraft:7979/radarr` |
 | Bazarr | Sonarr: `mediacraft:7979`, Basis `/sonarr` · Radarr: `mediacraft:7979`, Basis `/radarr` |
 | Recyclarr | `base_url: http://mediacraft:7979/sonarr` bzw. `/radarr` |
+| Silo – Sonarr & Radarr Autoscan | Je eine Quelle für `http://mediacraft:7979/sonarr` und `http://mediacraft:7979/radarr` einrichten. Das Plugin fragt die Historie für Importe, Upgrades und Umbenennungen ab. Abweichende Containerpfade in Silo pro Quelle zuordnen. |
 | Jellyfin / Emby / Plex | unter *Einstellungen → Benachrichtigungen* einen Library-Refresh nach jedem Import einrichten |
 
 ## Indexer-Limits einrichten

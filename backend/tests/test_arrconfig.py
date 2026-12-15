@@ -1,10 +1,46 @@
-"""Recyclarr- and Bazarr-style use of the Sonarr/Radarr compat API."""
+"""Recyclarr, Bazarr and Silo Autoscan use of the Sonarr/Radarr compat API."""
+import pytest
 from fastapi.testclient import TestClient
 
 from app import config
 from app.main import app
 
 H = {"X-Api-Key": config.API_KEY}
+
+
+@pytest.mark.parametrize("flavor,media,rename", [
+    ("sonarr", "series", "episodeFileRenamed"),
+    ("radarr", "movie", "movieFileRenamed"),
+])
+def test_autoscan_history(flavor, media, rename):
+    from app.db import session_scope
+    from app.models import History, utcnow
+
+    stamp = utcnow().replace(microsecond=829616)
+    with session_scope() as db:
+        rows = [History(media_type=media, event=event, date=stamp, data=data) for event, data in [
+            ("imported", {"path": "/media/import.mkv"}),
+            ("upgraded", {"path": "/media/upgrade.mkv"}),
+            ("renamed", {"existing": "/media/old.mkv", "new": "/media/new.mkv"}),
+        ]]
+        db.add_all(rows)
+    ids = [row.id for row in rows]
+    try:
+        c = TestClient(app, headers=H)
+        params = {"page": 1, "pageSize": 200, "sortKey": "date", "sortDirection": "descending"}
+        page = c.get(f"/{flavor}/api/v3/history", params=params).json()
+        records = [r for r in page["records"] if r["id"] in ids]
+        assert [r["id"] for r in records] == ids[::-1]
+        assert all(r["date"] == stamp.strftime("%Y-%m-%dT%H:%M:%SZ") for r in records)
+        assert records[0]["eventType"] == rename
+        assert records[0]["data"]["path"] == "/media/new.mkv"
+        assert records[0]["data"]["sourcePath"] == "/media/old.mkv"
+        for rec, path in zip(records[1:], ["/media/upgrade.mkv", "/media/import.mkv"], strict=True):
+            assert rec["eventType"] == "downloadFolderImported"
+            assert rec["data"]["importedPath"] == rec["data"]["path"] == path
+    finally:
+        with session_scope() as db:
+            db.query(History).filter(History.id.in_(ids)).delete()
 
 
 def test_recyclarr_custom_format_and_profile_roundtrip():

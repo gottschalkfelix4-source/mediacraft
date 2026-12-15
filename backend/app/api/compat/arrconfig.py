@@ -333,14 +333,23 @@ def history_records(db: Session, flavor: str, request: Request) -> dict:
     page = int(request.query_params.get("page", 1))
     size = int(request.query_params.get("pageSize", 20))
     total = q.count()
-    rows = q.order_by(History.date.desc()).offset((page - 1) * size).limit(size).all()
+    rows = q.order_by(History.date.desc(), History.id.desc()).offset((page - 1) * size).limit(size).all()
     kind = "movie" if flavor == "radarr" else "episode"
     records = []
     for h in rows:
-        rec = {"id": h.id, "eventType": EVENT_TYPES.get(h.event, h.event).format(kind=kind), "date": iso(h.date),
+        data = {k: str(v) for k, v in (h.data or {}).items() if v is not None}
+        if h.event in ("imported", "upgraded") and data.get("path"):
+            data.setdefault("importedPath", data["path"])
+        elif h.event == "renamed":
+            if data.get("new"):
+                data.setdefault("path", data["new"])
+            if data.get("existing"):
+                data.setdefault("sourcePath", data["existing"])
+        # Silo Autoscan stores a (whole UTC second, id) cursor. Fractions replay the last second every poll.
+        rec = {"id": h.id, "eventType": EVENT_TYPES.get(h.event, h.event).format(kind=kind),
+               "date": iso(h.date.replace(microsecond=0)),
                "sourceTitle": h.source_title, "quality": _quality(h.quality or "Unknown"), "downloadId": h.download_id,
-               "languages": _languages((h.data or {}).get("languages") or []),
-               "data": {k: str(v) for k, v in (h.data or {}).items() if v is not None}}
+               "languages": _languages((h.data or {}).get("languages") or []), "data": data}
         rec.update({"movieId": h.movie_id} if flavor == "radarr" else
                    {"seriesId": h.series_id, "episodeId": (h.episode_ids or [0])[0]})
         records.append(rec)
