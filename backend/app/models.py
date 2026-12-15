@@ -438,6 +438,7 @@ class QueueItem(Base):
     finished: Mapped[Optional[datetime]] = mapped_column(DateTime)
     stalled_since: Mapped[Optional[datetime]] = mapped_column(DateTime)  # no progress since (stall timeout)
     held_since: Mapped[Optional[datetime]] = mapped_column(DateTime)  # finished, waiting for earlier episodes
+    import_state: Mapped[Optional[dict]] = mapped_column(JSON)  # per-download move journal and committed files
 
 
 class History(Base):

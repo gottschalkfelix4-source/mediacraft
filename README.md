@@ -228,10 +228,29 @@ Mediainfo-Prüfung aktiviert, damit auch AV1 ohne Kennzeichnung im Dateinamen er
 Bei eindeutig zugeordneten AV1-Ersatzdateien bleiben Release, Qualitätsstufe und Bewertung erhalten.
 Automatische Downloads gleicher oder niedrigerer Auflösung werden für AV1 abgelehnt. Ist die
 Auflösung unbekannt, wird die Datei ebenfalls geschützt. Höhere Auflösungen unterliegen dem Profil.
+MediaCraft prüft den AV1-Schutz beim automatischen Import erneut. Das gilt auch für Aufträge,
+die vor der Konvertierung gestartet sind. Manuell erzwungene Downloads bleiben möglich.
 
 Fehlt eine zuvor erfasste Datei, wartet MediaCraft ab dem ersten erfolglosen Scan mindestens
 zwölf Stunden auf den Ersatz. Ist der Stammordner nicht erreichbar, bleibt die Zuordnung bestehen.
 Ein bewusstes Löschen über MediaCraft ist davon unabhängig.
+
+### Blockierte Importe und fehlende Clientbestätigung
+
+Bei einem unvollständigen Staffelpaket bleiben die bereits importierten Folgen erhalten.
+Die Warteschlange nennt fehlende Folgen und Dateien, die nicht zum Auftrag gehören.
+Prüfe den Downloadordner und wähle anschließend **Import wiederholen**. MediaCraft überspringt
+bereits bestätigte Folgen und bereinigt den Download erst nach vollständigem Import.
+
+Bei einem leeren Downloadordner zählt nur ein Importnachweis für genau diesen Auftrag.
+Nach einem Absturz während des Verschiebens prüft MediaCraft Zielpfad, Zuordnung und Dateisignatur.
+Für ältere Aufträge ohne Nachweis kann eine manuelle Prüfung nötig sein.
+
+Fehlt die Bestätigung des Clients, sucht MediaCraft zuerst nach einer eindeutigen Auftragskennung.
+Meldet der Client keinen Treffer, endet die Suchsperre nach 15 Minuten. Bei mehrdeutigen Treffern,
+Blackhole-Ordnern oder nicht erreichbaren Clients gilt eine Frist von 24 Stunden.
+Beim nächsten Downloadcheck nach Fristablauf wird der ungeklärte Auftrag als fehlgeschlagen markiert.
+Die Clientdaten bleiben erhalten. Prüfe deshalb vor einem manuellen Neustart, ob der Download bereits läuft.
 
 ## Werkzeuge für die Bibliothek
 

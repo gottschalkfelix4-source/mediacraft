@@ -25,6 +25,8 @@ TRACKED = ("submitting", "grabbed", "queued", "downloading", "paused", "warning"
 _check_lock = threading.Lock()  # one check_downloads at a time (scheduler + "Downloads prüfen" button)
 _import_guard = threading.Lock()
 _importing: set[int] = set()  # queue id being imported right now – never more than one (see _import)
+_SUBMISSION_TIMEOUT = timedelta(minutes=15)
+_UNCERTAIN_TIMEOUT = timedelta(hours=24)
 
 
 def import_running(qid: int) -> bool:
@@ -40,20 +42,34 @@ def check_downloads(db: Session) -> dict:
         _check_lock.release()
 
 
+def _expire_submission(db: Session, q: QueueItem) -> None:
+    # No confirmed remote ID: never remove data, block the release or trigger an immediate retry.
+    q.updated = utcnow()
+    handle_failed(db, q, "Übergabe nicht bestätigt. Suchsperre aufgehoben, bitte Client prüfen.",
+                  blocklist=False, search_again=False)
+
+
 def _recover_submission(db: Session, q: QueueItem, c: DownloadClient, client_items: dict):
     # Leave in-flight requests alone. Never infer ownership from a release title alone.
     if utcnow() - q.added < timedelta(minutes=2):
         return None
     token = q.download_id.removeprefix("pending:")
+    ambiguous = False
     if q.protocol == "torrent" or token.startswith("bh-"):
         ci = client_items.get(token.lower())
     else:
         matches = [i for i in client_items.values()
                    if i.title.lower().removesuffix(".nzb").endswith(f".mc-{token}")]
         ci = matches[0] if len(matches) == 1 else None
+        ambiguous = len(matches) > 1
     if not ci or any(i.id != q.id and i.download_id.lower() == ci.download_id.lower()
                      for i in db.query(QueueItem).filter_by(download_client_id=c.id)):
-        q.messages = ["Übergabe unklar. Client prüfen und fehlenden Auftrag ggf. manuell neu starten."]
+        # Watch folders only report finished downloads. Allow longer for these and conflicting IDs.
+        uncertain = ambiguous or ci is not None or token.startswith("bh-")
+        if utcnow() - q.added >= (_UNCERTAIN_TIMEOUT if uncertain else _SUBMISSION_TIMEOUT):
+            _expire_submission(db, q)
+        else:
+            q.messages = ["Übergabe unklar. Client prüfen und fehlenden Auftrag ggf. manuell neu starten."]
         return None
     q.download_id = ci.download_id
     q.messages = []
@@ -78,7 +94,7 @@ def _check_downloads(db: Session) -> dict:
             continue
         try:
             client_items = {ci.download_id.lower(): ci for ci in get_client(c).items([c.movie_category, c.tv_category])}
-        except ClientError as e:
+        except (ClientError, OSError) as e:
             stats["errors"].append(f"{c.name}: {e}")
             log.warning("Downloadclient %s: %s", c.name, e)
             continue
@@ -90,6 +106,8 @@ def _check_downloads(db: Session) -> dict:
             if q.status == "submitting":
                 ci = _recover_submission(db, q, c, client_items)
                 if ci is None:
+                    if q.status == "failed":
+                        stats["failed"] += 1
                     continue
             else:
                 ci = client_items.get(q.download_id.lower())
@@ -147,6 +165,14 @@ def _check_downloads(db: Session) -> dict:
                 continue
             q.status = {"downloading": "downloading", "queued": "queued", "paused": "paused",
                         "warning": "warning"}.get(ci.status, "downloading")
+    # Give reachable clients the first chance to confirm even a very late submission.
+    # Disabled, deleted or unreachable clients must not lock a title indefinitely.
+    db.flush()
+    for q in db.query(QueueItem).filter(QueueItem.status == "submitting",
+                                         QueueItem.added <= utcnow() - _UNCERTAIN_TIMEOUT).all():
+        _expire_submission(db, q)
+        stats["checked"] += 1
+        stats["failed"] += 1
     live_state["active_downloads"] = db.query(QueueItem.id).filter(QueueItem.status.in_(ACTIVE)).first() is not None
     if stats["checked"]:
         publish("queue.updated", {})

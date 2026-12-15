@@ -4,17 +4,18 @@ from datetime import timedelta
 import pytest
 
 
-def test_migration_adds_missing_column():
+@pytest.mark.parametrize("column", ["stalled_since", "import_state"])
+def test_migration_adds_missing_column(column):
     from sqlalchemy import inspect
 
     from app.core.migrations import migrate
     from app.db import engine
 
     with engine.begin() as conn:
-        conn.exec_driver_sql('ALTER TABLE "queue" DROP COLUMN "stalled_since"')
-    assert "stalled_since" not in {c["name"] for c in inspect(engine).get_columns("queue")}
+        conn.exec_driver_sql(f'ALTER TABLE "queue" DROP COLUMN "{column}"')
+    assert column not in {c["name"] for c in inspect(engine).get_columns("queue")}
     migrate(engine, had_tables=True)
-    assert "stalled_since" in {c["name"] for c in inspect(engine).get_columns("queue")}
+    assert column in {c["name"] for c in inspect(engine).get_columns("queue")}
     with engine.connect() as conn:
         from app.core.migrations import LATEST
 

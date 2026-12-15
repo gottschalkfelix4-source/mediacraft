@@ -17,9 +17,9 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
-from ..core import customformats, mediainfo, naming
+from ..core import customformats, mediainfo, naming, qualities
 from ..core import settings as settings_mod
-from ..core.decision import map_episodes, movie_title_matches, refine_for_series, series_title_matches
+from ..core.decision import av1_resolution, map_episodes, movie_title_matches, refine_for_series, series_title_matches
 from ..core.events import publish
 from ..core.parser import VIDEO_EXTENSIONS, ParsedRelease, has_episode_info, parse, parse_path
 from ..models import Episode, History, MediaFile, Movie, QualityProfile, QueueItem, Series
@@ -97,6 +97,14 @@ def _copy(src: str, dest: str, report) -> None:
     shutil.copystat(src, dest)
 
 
+def _file_version(path: str) -> tuple | None:
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 def transfer(src: str, dest: str, mode: str, use_hardlinks: bool = True) -> str:
     """mode: move | copy. Copies try a hardlink first. Returns the method actually used."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -117,6 +125,7 @@ def transfer(src: str, dest: str, mode: str, use_hardlinks: bool = True) -> str:
             return "move"
 
     # Stage on the destination filesystem so publication is a single atomic replace.
+    before = _file_version(dest)
     with tempfile.TemporaryDirectory(dir=os.path.dirname(dest), prefix=".mc-") as work:
         staged = os.path.join(work, "incoming")
         method = "copy"
@@ -130,6 +139,8 @@ def transfer(src: str, dest: str, mode: str, use_hardlinks: bool = True) -> str:
             _copy(src, staged, report)
         if os.path.getsize(staged) != size:
             raise OSError("Unvollständige Übertragung")
+        if _file_version(dest) != before:
+            raise OSError("Zieldatei wurde während der Übertragung geändert")
         os.replace(staged, dest)
     if mode == "move":
         os.remove(src)
@@ -198,6 +209,93 @@ def _chmod(path: str, cfg: dict) -> None:
             pass
 
 
+def _guard_upgrade(src: str, dest: str, quality: str, old: list[MediaFile], paths: list[str],
+                   cfg: dict, recovered: bool) -> dict:
+    """Recheck the files about to be replaced, including conversions since the last scan."""
+    if recovered:
+        # The move is done. Only older files at different paths may still be removed.
+        src, paths = dest, []
+        old = [f for f in old if os.path.normcase(f.path) != os.path.normcase(dest) and os.path.isfile(f.path)]
+    else:
+        paths = [dest, *paths]
+    tracked = {os.path.normcase(f.path): f for f in old}
+    versions = {}
+    incoming = None
+    for path in dict.fromkeys([*(f.path for f in old), *paths]):
+        f = tracked.get(os.path.normcase(path))
+        if not os.path.isfile(path):
+            if f:
+                raise ImportError_("Bibliotheksdatei fehlt, Dateiaustausch wird abgewartet")
+            continue
+        if f and (f.media_info or {}).get("missing_since"):
+            raise ImportError_("Dateiaustausch wird abgewartet")
+        if os.path.normcase(path) != os.path.normcase(dest):
+            versions[path] = _file_version(path)
+        probe = mediainfo.probe(path) if cfg.get("probe_files", True) else None
+        has_codec = (probe or {}).get("video_codec")
+        if f and os.path.getsize(path) != f.size and not has_codec:
+            raise ImportError_("Bibliotheksdatei wurde verändert, bitte neu einlesen")
+        current = MediaFile(path=path, quality=f.quality if f else parse_path(path).quality,
+                            media_info={"probe": probe} if has_codec else (f.media_info if f else {}))
+        resolution = av1_resolution(current)
+        if resolution is None:
+            continue
+        if incoming is None:
+            actual = mediainfo.probe(src) if cfg.get("probe_files", True) else None
+            incoming = (actual or {}).get("resolution") or parse_path(src).resolution or qualities.get(quality).resolution
+        if not resolution or incoming <= resolution:
+            raise ImportError_("AV1-Datei vorhanden, kein Auflösungsgewinn")
+    return versions
+
+
+def _check_replacements(versions: dict) -> None:
+    # A conversion may finish while another file is being copied or probed.
+    for path, version in versions.items():
+        if _file_version(path) != version:
+            raise ImportError_("Bibliotheksdatei wurde während des Imports geändert, bitte neu einlesen")
+
+
+def _signature(path: str) -> list:
+    """Bounded read, even for large videos. A move preserves timestamps across filesystems."""
+    stat = os.stat(path)
+    with open(path, "rb") as stream:
+        digest = hashlib.sha256(stream.read(65536))
+        if stat.st_size > 65536:
+            stream.seek(max(65536, stat.st_size - 65536))
+            digest.update(stream.read(65536))
+    return [stat.st_size, stat.st_mtime_ns, digest.hexdigest()]
+
+
+def _transfer_video(db: Session, q: QueueItem | None, src: str, dest: str, mode: str, cfg: dict,
+                    targets: list[int], recovered: bool) -> str:
+    if recovered:
+        pending = q.import_state["pending"]
+        if dest != pending["dest"] or targets != pending["targets"] or _signature(dest) != pending["signature"]:
+            raise ImportError_("Unterbrochener Import stimmt nicht mehr mit dem Ziel überein")
+        return "move"
+    if not os.path.getsize(src):
+        raise ImportError_("Leere Videodatei")
+    if q and mode == "move":
+        # A crash after os.replace but before the media record commits loses the source.
+        signature = _signature(src)
+        pending = {"src": src, "dest": dest, "targets": targets, "signature": signature,
+                   "preexisting": os.path.isfile(dest) and _signature(dest) == signature}
+        q.import_state = {**(q.import_state or {}), "pending": pending}
+        db.commit()
+    method = transfer(src, dest, mode, cfg.get("use_hardlinks", True))
+    _chmod(dest, cfg)
+    _extras(src, dest, cfg, mode)
+    return method
+
+
+def _record_import(q: QueueItem | None, targets: list[int], mf: MediaFile, src: str) -> None:
+    if q:
+        done = dict((q.import_state or {}).get("done", {}))
+        for target in targets:
+            done[str(target)] = {"id": mf.id, "path": mf.path, "added": mf.added.isoformat(), "src": src}
+        q.import_state = {"done": done}  # clear pending in the same transaction as the file links
+
+
 # ------------------------------------------------------------------------------------- movies
 def movie_file_name(db: Session, movie: Movie, info: dict, ext: str) -> str:
     cfg = settings_mod.get(db, "media")
@@ -207,11 +305,12 @@ def movie_file_name(db: Session, movie: Movie, info: dict, ext: str) -> str:
 
 
 def import_movie_file(db: Session, movie: Movie, src: str, p: ParsedRelease, *, mode: str = "copy",
-                      queue_item: Optional[QueueItem] = None, release_name: Optional[str] = None) -> MediaFile:
+                      queue_item: Optional[QueueItem] = None, release_name: Optional[str] = None,
+                      recovered: bool = False) -> MediaFile:
     cfg = settings_mod.get(db, "media")
     profile = db.get(QualityProfile, movie.quality_profile_id)
-    size = os.path.getsize(src)
-    if not _free_space_ok(movie.path, size, cfg.get("min_free_space_mb", 200)):
+    size = queue_item.import_state["pending"]["signature"][0] if recovered else os.path.getsize(src)
+    if not recovered and not _free_space_ok(movie.path, size, cfg.get("min_free_space_mb", 200)):
         raise ImportError_("Nicht genug freier Speicherplatz")
     if queue_item and queue_item.languages and p.languages == ["english"]:
         p.languages = queue_item.languages
@@ -219,15 +318,18 @@ def import_movie_file(db: Session, movie: Movie, src: str, p: ParsedRelease, *, 
     info["original_file"] = os.path.basename(src)
     dest = os.path.join(movie.path, movie_file_name(db, movie, info, os.path.splitext(src)[1].lower()))
     score, _ = customformats.score_for(db, profile, parse(release_name) if release_name else p, size)
-    old = movie.file
-    method = transfer(src, dest, mode, cfg.get("use_hardlinks", True))
-    _chmod(dest, cfg)
-    _extras(src, dest, cfg, mode)
+    old = db.get(MediaFile, movie.file_id) if movie.file_id else None
+    versions = {}
+    if queue_item and not queue_item.manual:
+        paths = [] if old or recovered else video_files(movie.path)
+        versions = _guard_upgrade(src, dest, p.quality, [old] if old else [], paths, cfg, recovered)
+    method = _transfer_video(db, queue_item, src, dest, mode, cfg, [movie.id], recovered)
     mf = MediaFile(media_type="movie", movie_id=movie.id, path=dest, size=size, quality=p.quality, proper=p.revision,
                    languages=p.languages, release_group=p.release_group, release_name=info["release_name"],
                    format_score=score, edition=p.edition,
                    media_info={"codec": p.codec, "hdr": p.hdr, "audio": p.audio, "channels": p.audio_channels})
     probe_file(mf, cfg)
+    _check_replacements(versions)
     db.add(mf)
     db.flush()
     upgraded = old is not None
@@ -237,12 +339,14 @@ def import_movie_file(db: Session, movie: Movie, src: str, p: ParsedRelease, *, 
         if os.path.normcase(old.path) != os.path.normcase(dest):
             remove_old(db, old, cfg)
         db.delete(old)
-    movie.file_id = mf.id
+    movie.file = mf
+    _record_import(queue_item, [movie.id], mf, src)
     event = "upgraded" if upgraded else "imported"
     db.add(History(event=event, media_type="movie", movie_id=movie.id, source_title=info["release_name"] or os.path.basename(src),
                    quality=p.quality, download_id=queue_item.download_id if queue_item else None,
                    indexer=queue_item.indexer_name if queue_item else None,
-                   data={"path": dest, "method": method, "size": size, "languages": p.languages}))
+                   data={"path": dest, "method": method, "size": size, "languages": p.languages,
+                         **({"recovered": True} if recovered else {})}))
     db.flush()
     log.info("Importiert (%s): %s → %s", method, os.path.basename(src), dest)
     publish("movie.updated", {"id": movie.id})
@@ -297,11 +401,11 @@ def _untracked_copies(db: Session, series: Series, episodes: list[Episode], dest
 
 def import_episode_file(db: Session, series: Series, episodes: list[Episode], src: str, p: ParsedRelease, *,
                         mode: str = "copy", queue_item: Optional[QueueItem] = None,
-                        release_name: Optional[str] = None) -> MediaFile:
+                        release_name: Optional[str] = None, recovered: bool = False) -> MediaFile:
     cfg = settings_mod.get(db, "media")
     profile = db.get(QualityProfile, series.quality_profile_id)
-    size = os.path.getsize(src)
-    if not _free_space_ok(series.path, size, cfg.get("min_free_space_mb", 200)):
+    size = queue_item.import_state["pending"]["signature"][0] if recovered else os.path.getsize(src)
+    if not recovered and not _free_space_ok(series.path, size, cfg.get("min_free_space_mb", 200)):
         raise ImportError_("Nicht genug freier Speicherplatz")
     if queue_item and queue_item.languages and p.languages == ["english"]:
         p.languages = queue_item.languages
@@ -309,19 +413,24 @@ def import_episode_file(db: Session, series: Series, episodes: list[Episode], sr
     info["original_file"] = os.path.basename(src)
     dest = episode_dest(db, series, episodes, info, os.path.splitext(src)[1].lower())
     score, _ = customformats.score_for(db, profile, p, size)
-    old_files = {e.file_id: e.file for e in episodes if e.file_id}
-    method = transfer(src, dest, mode, cfg.get("use_hardlinks", True))
-    _chmod(dest, cfg)
-    _extras(src, dest, cfg, mode)
+    targets = sorted(e.id for e in episodes)
+    old_files = {e.file_id: db.get(MediaFile, e.file_id) for e in episodes if e.file_id}
+    replaced = [] if recovered else _untracked_copies(db, series, episodes, dest)
+    versions = {}
+    if queue_item and not queue_item.manual:
+        versions = _guard_upgrade(src, dest, p.quality, [f for f in old_files.values() if f], replaced, cfg, recovered)
+    method = _transfer_video(db, queue_item, src, dest, mode, cfg, targets, recovered)
     mf = MediaFile(media_type="episode", series_id=series.id, path=dest, size=size, quality=p.quality,
                    proper=p.revision, languages=p.languages, release_group=p.release_group,
                    release_name=info["release_name"], format_score=score,
                    media_info={"codec": p.codec, "hdr": p.hdr, "audio": p.audio, "channels": p.audio_channels})
     probe_file(mf, cfg)
+    _check_replacements(versions)
     db.add(mf)
     db.flush()
     for e in episodes:
-        e.file_id = mf.id
+        e.file = mf
+    _record_import(queue_item, targets, mf, src)
     db.flush()
     for fid, f in old_files.items():
         still_used = db.query(Episode).filter(Episode.file_id == fid).count()
@@ -329,7 +438,6 @@ def import_episode_file(db: Session, series: Series, episodes: list[Episode], sr
             if os.path.normcase(f.path) != os.path.normcase(dest):
                 remove_old(db, f, cfg)
             db.delete(f)
-    replaced = _untracked_copies(db, series, episodes, dest)
     for path in replaced:
         try:
             recycle.remove(path, cfg)
@@ -343,7 +451,8 @@ def import_episode_file(db: Session, series: Series, episodes: list[Episode], sr
                    quality=p.quality, download_id=queue_item.download_id if queue_item else None,
                    indexer=queue_item.indexer_name if queue_item else None,
                    data={"path": dest, "method": method, "size": size, "languages": p.languages,
-                         **({"replaced_untracked": replaced} if replaced else {})}))
+                         **({"replaced_untracked": replaced} if replaced else {}),
+                         **({"recovered": True} if recovered else {})}))
     db.flush()
     log.info("Importiert (%s): %s %s → %s", method, series.title, label, dest)
     publish("series.updated", {"id": series.id})
@@ -376,74 +485,48 @@ def process_download(db: Session, q: QueueItem, path: str, mode: str) -> tuple[b
         files = [max(files, key=os.path.getsize)]  # only the main file is imported
     _tracking.tracker = _ImportTracker(q.id, files) if files else None
     try:
-        return _process_download(db, q, path, mode)
+        return _process_download(db, q, path, mode, files)
     finally:
         _tracking.tracker = None
         import_progress.pop(q.id, None)
         unpack.cleanup(extracted)
 
 
-def _already_imported(db: Session, q: QueueItem) -> bool:
-    if q.media_type == "movie":
-        m = db.get(Movie, q.movie_id) if q.movie_id else None
-        return bool(m and m.file_id)
-    if not q.episode_ids:
-        return False
-    eps = db.query(Episode).filter(Episode.id.in_(q.episode_ids)).all()
-    return bool(eps) and all(e.file_id for e in eps)
+def _completed_targets(db: Session, q: QueueItem) -> dict[int, str]:
+    """Only trust links saved by this job that still point at an actual library file."""
+    completed = {}
+    for key, receipt in (q.import_state or {}).get("done", {}).items():
+        target = db.get(Movie if q.media_type == "movie" else Episode, int(key))
+        if not target or target.file_id != receipt["id"]:
+            continue
+        file = db.get(MediaFile, target.file_id)
+        if (file and file.path == receipt["path"] and file.added.isoformat() == receipt["added"]
+                and os.path.isfile(file.path) and os.path.getsize(file.path)):
+            completed[target.id] = receipt["src"]
+    return completed
 
 
-def _recover_interrupted(db: Session, q: QueueItem) -> bool:
-    """A restart between moving the file and saving it leaves the file in the library but unknown to us.
-
-    The download is empty then (a move only removes the source once the copy is complete), so a matching file
-    in the movie/series folder is that very file: link it like the disk scan would and record the import.
-    """
-    from .maintenance import scan_movie, scan_series
-
-    target = db.get(Movie, q.movie_id) if q.media_type == "movie" and q.movie_id else \
-        db.get(Series, q.series_id) if q.series_id else None
-    if target is None:
-        return False
-    (scan_movie if isinstance(target, Movie) else scan_series)(db, target)
-    db.flush()
-    if not _already_imported(db, q):
-        return False  # whatever the scan linked is still right, it just isn't this download
-    if isinstance(target, Movie):
-        files = [target.file]
-        db.add(History(event="imported", media_type="movie", movie_id=target.id, source_title=q.title,
-                       quality=q.quality, indexer=q.indexer_name, download_id=q.download_id,
-                       data={"recovered": True, "path": target.file.path}))
-    else:
-        eps = db.query(Episode).filter(Episode.id.in_(q.episode_ids)).all()
-        files = list({e.file_id: e.file for e in eps if e.file}.values())
-        db.add(History(event="imported", media_type="series", series_id=target.id, episode_ids=q.episode_ids,
-                       source_title=q.title, quality=q.quality, indexer=q.indexer_name, download_id=q.download_id,
-                       data={"recovered": True, "paths": [f.path for f in files]}))
-    for f in files:
-        f.release_name = q.title  # the scan only knows the renamed file name
-    db.commit()
-    log.info("Unterbrochener Import von %s abgeschlossen: %s", q.title, ", ".join(f.path for f in files))
-    return True
-
-
-def _process_download(db: Session, q: QueueItem, path: str, mode: str) -> tuple[bool, list[str]]:
-    cfg = settings_mod.get(db, "media")
-    if not path or not os.path.exists(path):
-        return False, [f"Pfad nicht gefunden: {path} (Remote-Path-Mapping prüfen)"]
-    files = video_files(path, cfg.get("sample_max_mb", 150))
-    if not files:
-        if _already_imported(db, q):  # e.g. an interrupted earlier run moved everything already
-            return True, ["Bereits importiert – keine Videodateien mehr im Download"]
-        if _recover_interrupted(db, q):
-            return True, ["Unterbrochener Import: Datei lag schon in der Bibliothek und wurde übernommen"]
-        return False, ["Keine Videodateien im Download gefunden"]
+def _process_download(db: Session, q: QueueItem, path: str, mode: str, files: list[str]) -> tuple[bool, list[str]]:
+    completed = _completed_targets(db, q)
+    pending = (q.import_state or {}).get("pending")
+    recover = None
+    if pending and not os.path.exists(pending["src"]):
+        if pending["preexisting"] or not os.path.isfile(pending["dest"]):
+            return False, ["Unterbrochener Import nicht eindeutig nachweisbar, bitte Ziel prüfen"]
+        # Rebuild metadata from the original release. _transfer_video verifies the exact
+        # destination, content signature and targets before any library changes.
+        recover = pending["src"]
+        files = [recover, *files]
     messages: list[str] = []
     if q.media_type == "movie":
         movie = db.get(Movie, q.movie_id)
         if not movie:
             return False, ["Film existiert nicht mehr in der Bibliothek"]
-        src = max(files, key=os.path.getsize)
+        if movie.id in completed:
+            return True, ["Bereits importiert"]
+        if not files:
+            return False, [_empty_message(path)]
+        src = files[0]
         p = parse_path(src)
         rp = parse(q.title)
         if p.quality == "Unknown" or rp.quality != "Unknown":
@@ -453,18 +536,24 @@ def _process_download(db: Session, q: QueueItem, path: str, mode: str) -> tuple[
         p.release_group = p.release_group or rp.release_group
         p.edition = p.edition or rp.edition
         try:
-            import_movie_file(db, movie, src, p, mode=mode, queue_item=q, release_name=q.title)
+            import_movie_file(db, movie, src, p, mode=mode, queue_item=q, release_name=q.title,
+                              recovered=src == recover)
             db.commit()
         except (OSError, ImportError_) as e:
+            db.rollback()
             return False, [f"Import fehlgeschlagen: {e}"]
-        return True, messages
+        return True, ["Unterbrochener Import abgeschlossen"] if recover else []
 
     series = db.get(Series, q.series_id)
     if not series:
         return False, ["Serie existiert nicht mehr in der Bibliothek"]
     rp = refine_for_series(series, parse(q.title))
-    allowed = set(q.episode_ids or [])
-    imported_any, missing = False, set(allowed)
+    allowed = set(q.episode_ids or [e.id for e in map_episodes(series, rp)])
+    if not allowed:
+        return False, ["Keine eindeutigen Zielepisoden für diesen Download"]
+    missing = allowed - completed.keys()
+    if not files and not completed:
+        return False, [_empty_message(path)]
     for src in files:
         p = refine_for_series(series, parse_path(src))
         if not p.is_tv or not (p.episodes or p.absolute_episodes or p.air_date):
@@ -473,12 +562,19 @@ def _process_download(db: Session, q: QueueItem, path: str, mode: str) -> tuple[
                 p = rp
             else:
                 messages.append(f"{os.path.basename(src)}: keine Episodennummer erkannt")
+                if src == recover:
+                    break
                 continue
         eps = map_episodes(series, p)
-        if allowed:
-            eps = [e for e in eps if e.id in allowed] or eps
-        if not eps:
-            messages.append(f"{os.path.basename(src)}: keine passende Episode")
+        ids = {e.id for e in eps}
+        if not ids or not ids <= allowed or len(ids) < len(set(p.episodes or p.absolute_episodes)):
+            messages.append(f"{os.path.basename(src)}: enthält unbekannte oder nicht angeforderte Episoden")
+            if src == recover:
+                break
+            continue
+        if not ids <= missing:
+            if not all(completed.get(i) == src for i in ids):
+                messages.append(f"{os.path.basename(src)}: Überschneidung mit bereits importierten Episoden")
             continue
         if p.quality == "Unknown" and rp.quality != "Unknown":
             p.quality, p.source, p.resolution = rp.quality, rp.source, rp.resolution
@@ -486,18 +582,31 @@ def _process_download(db: Session, q: QueueItem, path: str, mode: str) -> tuple[
             p.languages = rp.languages
         p.release_group = p.release_group or rp.release_group
         try:
-            import_episode_file(db, series, eps, src, p, mode=mode, queue_item=q, release_name=q.title)
+            import_episode_file(db, series, eps, src, p, mode=mode, queue_item=q, release_name=q.title,
+                                recovered=src == recover)
             # the file is already moved: persist it now. Holding one transaction over a whole season pack would
             # block the database for minutes, and a later error would roll back records of files already moved.
             db.commit()
-            imported_any = True
-            missing -= {e.id for e in eps}
+            missing -= ids
         except (OSError, ImportError_) as e:
-            # counts as failed: the file is still in the download, "Import wiederholen" picks it up again
+            db.rollback()
             messages.append(f"{os.path.basename(src)}: Import fehlgeschlagen: {e}")
+            if src == recover or not os.path.exists(src):
+                break  # keep the journal until this move has been resolved
     if missing:
-        messages.append(f"{len(missing)} erwartete Episode(n) nicht im Download gefunden")
-    return imported_any and not [m for m in messages if "fehlgeschlagen" in m], messages
+        labels = [f"S{e.season:02d}E{e.number:02d}" for e in series.episodes if e.id in missing]
+        messages.append(f"{len(missing)} erwartete Episode(n) fehlen: {', '.join(sorted(labels)) or 'unbekannt'}")
+    if messages:
+        return False, messages
+    if recover:
+        return True, ["Unterbrochener Import abgeschlossen"]
+    return True, [] if files else ["Bereits importiert"]
+
+
+def _empty_message(path: str) -> str:
+    if not path or not os.path.exists(path):
+        return f"Pfad nicht gefunden: {path} (Remote-Path-Mapping prüfen)"
+    return "Keine Videodateien im Download gefunden"
 
 
 # ------------------------------------------------------------------------------------- manual import
@@ -563,13 +672,7 @@ def _manual_target(db: Session, it: dict):
 
 def _preview_version(src, dest, old) -> str:
     # Metadata only: do not read multi-gigabyte videos to validate a preview.
-    state = []
-    for path in [src, dest, *(f.path for f in old)]:
-        try:
-            st = os.stat(path)
-            state.append((str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
-        except FileNotFoundError:
-            state.append((str(path), None))
+    state = [(str(path), _file_version(path)) for path in [src, dest, *(f.path for f in old)]]
     return hashlib.sha256(repr(state).encode()).hexdigest()
 
 
