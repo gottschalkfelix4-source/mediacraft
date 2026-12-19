@@ -117,7 +117,7 @@ export function MediaSettings() {
           <Field label="Papierkorb leeren nach (Tagen)">
             <NumberInput value={d.recycle_bin_days} onValue={(v) => set("recycle_bin_days", v)} min={0} />
           </Field>
-          <Field label="Sample-Grenze (MB)" help="Kleinere Videodateien gelten als Sample">
+          <Field label="Sample-Prüfung bis (MB)" help="Bis zu dieser Größe vergleicht MediaCraft bei Downloads die Laufzeit mit den Metadaten. Benannte Samples werden unabhängig von der Größe übersprungen. 0 deaktiviert den Videofilter.">
             <NumberInput value={d.sample_max_mb} onValue={(v) => set("sample_max_mb", v)} min={0} />
           </Field>
           <Field label="Mindestens frei (MB)" help="Import abbrechen, wenn weniger frei">

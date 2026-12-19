@@ -22,6 +22,7 @@ from ..core import settings as settings_mod
 from ..core.decision import av1_resolution, map_episodes, movie_title_matches, refine_for_series, series_title_matches
 from ..core.events import publish
 from ..core.parser import VIDEO_EXTENSIONS, ParsedRelease, has_episode_info, parse, parse_path
+from ..core.samples import marked_sample
 from ..models import Episode, History, MediaFile, Movie, QualityProfile, QueueItem, Series
 from . import recycle
 from .notifications import notify
@@ -34,19 +35,18 @@ class ImportError_(Exception):
 
 
 # ------------------------------------------------------------------------------------- files
-def video_files(path: str, sample_max_mb: int = 150) -> list[str]:
+def video_files(path: str, sample_max_mb: int = 150, *, title: str | None = None,
+                skipped_samples: list[str] | None = None) -> list[str]:
     p = Path(path)
-    if p.is_file():
-        return [str(p)] if p.suffix.lower() in VIDEO_EXTENSIONS else []
     out = []
-    for f in p.rglob("*"):
-        if not f.is_file() or f.suffix.lower() not in VIDEO_EXTENSIONS:
+    for f in [p] if p.is_file() else p.rglob("*"):
+        if f.suffix.lower() not in VIDEO_EXTENSIONS or not f.is_file():
             continue
-        low = f.name.lower()
-        size_mb = f.stat().st_size / 1024 / 1024
-        if ("sample" in low or "/sample" in str(f).lower().replace("\\", "/")) and size_mb < sample_max_mb:
+        if sample_max_mb > 0 and marked_sample(f, title):
+            if skipped_samples is not None:
+                skipped_samples.append(f.name)
             continue
-        if re.search(r"\b(trailer|featurette|behind[ ._-]the[ ._-]scenes|deleted[ ._-]scenes?)\b", low):
+        if re.search(r"\b(trailer|featurette|behind[ ._-]the[ ._-]scenes|deleted[ ._-]scenes?)\b", f.name, re.I):
             continue
         out.append(str(f))
     return sorted(out)
@@ -321,7 +321,7 @@ def import_movie_file(db: Session, movie: Movie, src: str, p: ParsedRelease, *, 
     old = db.get(MediaFile, movie.file_id) if movie.file_id else None
     versions = {}
     if queue_item and not queue_item.manual:
-        paths = [] if old or recovered else video_files(movie.path)
+        paths = [] if old or recovered else video_files(movie.path, cfg.get("sample_max_mb", 150), title=movie.title)
         versions = _guard_upgrade(src, dest, p.quality, [old] if old else [], paths, cfg, recovered)
     method = _transfer_video(db, queue_item, src, dest, mode, cfg, [movie.id], recovered)
     mf = MediaFile(media_type="movie", movie_id=movie.id, path=dest, size=size, quality=p.quality, proper=p.revision,
@@ -464,28 +464,68 @@ def import_episode_file(db: Session, series: Series, episodes: list[Episode], sr
 
 
 # ------------------------------------------------------------------------------------- downloads
+def _expected_minutes(target: Movie | Series, q: QueueItem, src: str) -> int | None:
+    if isinstance(target, Movie):
+        return target.runtime
+    parsed = refine_for_series(target, parse_path(src))
+    episodes = map_episodes(target, parsed) if not parsed.full_season else []
+    if not episodes:
+        if q.episode_ids:
+            ids = set(q.episode_ids)
+            episodes = [e for e in target.episodes if e.id in ids]
+        else:
+            episodes = map_episodes(target, refine_for_series(target, parse(q.title)))
+    # Specials and short episodes can legitimately be as brief as a sample.
+    if any(e.season == 0 for e in episodes) or 0 in parsed.seasons:
+        return None
+    return min((e.runtime or target.runtime or 0 for e in episodes), default=target.runtime)
+
+
+def _download_files(target: Movie | Series | None, q: QueueItem, path: str, cfg: dict, skipped: list[str]) -> list[str]:
+    limit = cfg.get("sample_max_mb", 150)
+    files = video_files(path, limit, title=target.title if target else None, skipped_samples=skipped)
+    if not target or limit <= 0 or not cfg.get("probe_files", True):
+        return files
+    keep = []
+    for src in files:
+        if 0 < os.path.getsize(src) <= limit * 1024 * 1024:
+            expected = _expected_minutes(target, q, src)
+            if expected and expected >= 10:
+                info = mediainfo.probe(src)
+                duration = (info or {}).get("duration_min") or 0
+                if 0 < duration <= min(3, expected / 5):
+                    log.info("Sample übersprungen: %s (%s von ca. %s Minuten)", src, duration, expected)
+                    skipped.append(os.path.basename(src))
+                    continue
+        keep.append(src)
+    return keep
+
+
 def process_download(db: Session, q: QueueItem, path: str, mode: str) -> tuple[bool, list[str]]:
     """Import a finished download. Returns (fully_imported, messages)."""
     from . import unpack
 
     cfg = settings_mod.get(db, "media")
-    files = video_files(path, cfg.get("sample_max_mb", 150)) if path and os.path.exists(path) else []
+    skipped: list[str] = []
+    target = db.get(Movie, q.movie_id) if q.media_type == "movie" else db.get(Series, q.series_id)
+    files = _download_files(target, q, path, cfg, skipped) if path and os.path.exists(path) else []
     extracted = None
     if not files and path and os.path.isdir(path) and cfg.get("unpack_archives", True):
         try:
-            extracted = unpack.unpack(path)
+            extracted = unpack.unpack(path, skip_samples=cfg.get("sample_max_mb", 150) > 0,
+                                      title=target.title if target else None)
         except unpack.UnpackError as e:
             unpack.cleanup(os.path.join(path, unpack.UNPACK_DIR))
             return False, [f"Entpacken fehlgeschlagen: {e}"]
         if extracted:
-            files = video_files(extracted, cfg.get("sample_max_mb", 150))
+            files = _download_files(target, q, extracted, cfg, skipped)
             path = extracted
             mode = "move"  # the extracted copy is ours
     if q.media_type == "movie" and files:
         files = [max(files, key=os.path.getsize)]  # only the main file is imported
     _tracking.tracker = _ImportTracker(q.id, files) if files else None
     try:
-        return _process_download(db, q, path, mode, files)
+        return _process_download(db, q, path, mode, files, skipped)
     finally:
         _tracking.tracker = None
         import_progress.pop(q.id, None)
@@ -506,7 +546,8 @@ def _completed_targets(db: Session, q: QueueItem) -> dict[int, str]:
     return completed
 
 
-def _process_download(db: Session, q: QueueItem, path: str, mode: str, files: list[str]) -> tuple[bool, list[str]]:
+def _process_download(db: Session, q: QueueItem, path: str, mode: str, files: list[str],
+                      skipped: list[str]) -> tuple[bool, list[str]]:
     completed = _completed_targets(db, q)
     pending = (q.import_state or {}).get("pending")
     recover = None
@@ -525,7 +566,7 @@ def _process_download(db: Session, q: QueueItem, path: str, mode: str, files: li
         if movie.id in completed:
             return True, ["Bereits importiert"]
         if not files:
-            return False, [_empty_message(path)]
+            return False, [_empty_message(path, skipped)]
         src = files[0]
         p = parse_path(src)
         rp = parse(q.title)
@@ -553,7 +594,7 @@ def _process_download(db: Session, q: QueueItem, path: str, mode: str, files: li
         return False, ["Keine eindeutigen Zielepisoden für diesen Download"]
     missing = allowed - completed.keys()
     if not files and not completed:
-        return False, [_empty_message(path)]
+        return False, [_empty_message(path, skipped)]
     for src in files:
         p = refine_for_series(series, parse_path(src))
         if not p.is_tv or not (p.episodes or p.absolute_episodes or p.air_date):
@@ -603,9 +644,12 @@ def _process_download(db: Session, q: QueueItem, path: str, mode: str, files: li
     return True, [] if files else ["Bereits importiert"]
 
 
-def _empty_message(path: str) -> str:
+def _empty_message(path: str, skipped: list[str]) -> str:
     if not path or not os.path.exists(path):
         return f"Pfad nicht gefunden: {path} (Remote-Path-Mapping prüfen)"
+    if skipped:
+        label = "Sample" if len(skipped) == 1 else "Samples"
+        return f"Keine Hauptdatei gefunden. {len(skipped)} {label} übersprungen: {', '.join(skipped[:3])}"
     return "Keine Videodateien im Download gefunden"
 
 

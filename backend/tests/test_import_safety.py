@@ -1,5 +1,8 @@
 """Imports must not run twice at once, and an error mid season pack must not lose files already moved."""
 import os
+import shutil
+import subprocess
+import zipfile
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -38,6 +41,139 @@ def _series(s, root, title):
     s.add(se)
     s.flush()
     return se
+
+
+def test_sample_markers_apply_to_direct_files_and_folders(tmp_path):
+    dl = tmp_path / "Sample.Show.S01"
+    dl.mkdir()
+    main = dl / "Resampled.S01E01.Sampler.mkv"
+    main.write_bytes(b"short episode")
+    for name in ("Show.S01E01_SaMpLe02.MKV", "smpl-show.mp4", "[Sample].avi", "Samples/obfuscated.ts",
+                 "SAMPLE-01/subdir/001.mkv"):
+        clip = dl / name
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        with clip.open("wb") as file:
+            file.truncate(1024 * 1024 + 1)
+        assert importer.video_files(str(clip), 1) == []
+        assert importer.video_files(str(clip), 0) == [str(clip)]
+    assert importer.video_files(str(dl), 1) == [str(main)]
+
+
+def test_sample_in_known_title_is_not_a_marker(tmp_path):
+    main = tmp_path / "The.Sample.Show.S01E01.mkv"
+    main.write_bytes(b"episode")
+    (tmp_path / "The.Sample.Show.S01E01-sample.mkv").write_bytes(b"clip")
+    (tmp_path / "sample.mkv").write_bytes(b"clip")
+    series = Series(title="The Sample Show")
+    assert importer._download_files(series, QueueItem(), str(tmp_path), {"probe_files": False}, []) == [str(main)]
+
+
+@pytest.mark.parametrize("runtime, duration, keep", [
+    (None, 1, True), (5, 1, True), (10, 2.1, True), (10, 2, False),
+    (90, 3, False), (90, 3.1, True), (90, 0, True), (90, None, True),
+])
+def test_duration_requires_reliable_evidence(tmp_path, monkeypatch, runtime, duration, keep):
+    movie = Movie(id=1, runtime=runtime)
+    job = QueueItem(media_type="movie", movie_id=movie.id)
+    src = tmp_path / "main.mkv"
+    src.write_bytes(b"movie")
+    monkeypatch.setattr(importer.mediainfo, "probe", lambda path: {"duration_min": duration} if duration is not None else None)
+    skipped = []
+    files = importer._download_files(movie, job, str(src), {}, skipped)
+    assert files == ([str(src)] if keep else [])
+    assert skipped == ([] if keep else [src.name])
+
+
+def test_runtime_probe_respects_settings_size_and_specials(tmp_path, monkeypatch):
+    def unexpected(path):
+        pytest.fail(f"unexpected probe: {path}")
+
+    monkeypatch.setattr(importer.mediainfo, "probe", unexpected)
+    series = Series(id=1, title="Show", runtime=42)
+    series.episodes.append(Episode(id=1, season=0, number=1))
+    job = QueueItem(media_type="series", series_id=1, title="Show.S00E01")
+    src = tmp_path / "file.mkv"
+    src.write_bytes(b"special")
+    assert importer._download_files(series, job, str(src), {}, []) == [str(src)]
+    job.title = "Show.S01E01"
+    for cfg in ({"sample_max_mb": 0}, {"probe_files": False}):
+        assert importer._download_files(series, job, str(src), cfg, []) == [str(src)]
+    with src.open("wb") as file:
+        file.truncate(1024 * 1024 + 1)
+    assert importer._download_files(series, job, str(src), {"sample_max_mb": 1}, []) == [str(src)]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg nicht installiert")
+def test_unmarked_clip_cannot_replace_movie(tmp_path):
+    clip = tmp_path / "a17b1234.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=1:duration=60",
+                    "-c:v", "mpeg4", str(clip)], check=True)
+    old = tmp_path / "library" / "Film.mkv"
+    old.parent.mkdir()
+    old.write_bytes(b"original")
+    with _session() as db:
+        movie = Movie(title="Film", year=2020, runtime=90, quality_profile_id=1,
+                      root_folder=str(tmp_path), path=str(old.parent))
+        movie.file = MediaFile(media_type="movie", path=str(old), size=8)
+        db.add(movie)
+        db.flush()
+        job = QueueItem(download_client_id=1, download_id="clip", protocol="usenet", title="Film.2020.1080p.WEB",
+                        media_type="movie", movie_id=movie.id, output_path=str(clip))
+        db.add(job)
+        db.commit()
+        assert not queue._do_import(db, job, DownloadClient(name="Test", kind="sabnzbd"))
+        assert job.status == "import_blocked" and "Sample" in job.messages[0] and clip.name in job.messages[0]
+        assert clip.exists() and old.read_bytes() == b"original" and movie.file.path == str(old)
+        assert not db.query(History).count() and not job.import_state
+
+
+def test_episode_clip_is_filtered_before_mapping_and_short_episode_survives(tmp_path, monkeypatch):
+    dl = tmp_path / "Show.S01.1080p.WEB"
+    dl.mkdir()
+    clip = dl / "Show.S01E01.aaa.mkv"
+    clip.write_bytes(b"clip")
+    (dl / "Show.S01E01.main.mkv").write_bytes(b"main")
+    (dl / "Show.S01E02.mkv").write_bytes(b"short")
+
+    def probe(path):
+        if Path(path).parent == dl:
+            return {"duration_min": 1 if Path(path).read_bytes() != b"main" else 42}
+        return None
+
+    monkeypatch.setattr(importer.mediainfo, "probe", probe)
+    with _session() as db:
+        series = _series(db, tmp_path / "library", "Show")
+        series.runtime = 42
+        first, second = series.episodes[:2]
+        second.runtime = 1
+        job = QueueItem(download_client_id=1, download_id="mixed", protocol="usenet", title=dl.name,
+                        media_type="series", series_id=series.id, episode_ids=[first.id, second.id])
+        db.add(job)
+        db.commit()
+        assert importer.process_download(db, job, str(dl), "move") == (True, [])
+        assert clip.exists() and Path(first.file.path).read_bytes() == b"main"
+        assert Path(second.file.path).read_bytes() == b"short" and db.query(History).count() == 2
+
+
+def test_sample_does_not_prevent_unpacking_main_file(tmp_path, monkeypatch):
+    dl = tmp_path / "Show.S01E01.1080p.WEB"
+    dl.mkdir()
+    (dl / "obfuscated.mkv").write_bytes(b"clip")
+    with zipfile.ZipFile(dl / "resampled.zip", "w") as archive:
+        archive.writestr("Show.S01E01.mkv", b"main")
+        archive.writestr("Samples/Show.S01E01.mkv", b"named clip")
+    monkeypatch.setattr(importer.mediainfo, "probe", lambda path: (
+        {"duration_min": 1} if path.endswith("obfuscated.mkv") else None))
+    with _session() as db:
+        series = _series(db, tmp_path / "library", "Show")
+        first = series.episodes[0]
+        first.runtime = 42
+        job = QueueItem(download_client_id=1, download_id="zip", protocol="usenet", title=dl.name,
+                        media_type="series", series_id=series.id, episode_ids=[first.id])
+        db.add(job)
+        db.commit()
+        assert importer.process_download(db, job, str(dl), "move") == (True, [])
+        assert Path(first.file.path).read_bytes() == b"main"
 
 
 def test_running_import_is_not_started_twice(tmp_root):

@@ -11,6 +11,9 @@ import re
 import shutil
 import subprocess
 import zipfile
+from pathlib import Path
+
+from ..core.samples import marked_sample
 
 log = logging.getLogger("unpack")
 
@@ -27,7 +30,7 @@ def tools() -> dict[str, str | None]:
     return {name: shutil.which(name) for name in ("unrar", "7z", "7zz", "unar", "bsdtar")}
 
 
-def first_volumes(folder: str) -> list[str]:
+def first_volumes(folder: str, *, skip_samples: bool = True, title: str | None = None) -> list[str]:
     """Archives to extract, one per set (part1 of multi-volume RARs, .001 of split archives)."""
     out = []
     for root, dirs, files in os.walk(folder):
@@ -36,7 +39,7 @@ def first_volumes(folder: str) -> list[str]:
         for f in sorted(files):
             low = f.lower()
             path = os.path.join(root, f)
-            if "sample" in low:
+            if skip_samples and marked_sample(Path(path), title):
                 continue
             m = _PART.search(low)
             if m:
@@ -81,11 +84,11 @@ def extract(archive: str, dest: str, timeout: int = 3 * 3600) -> None:
     raise UnpackError("Kein Entpack-Programm gefunden (unrar, 7z, unar oder bsdtar)")
 
 
-def unpack(folder: str) -> str | None:
+def unpack(folder: str, *, skip_samples: bool = True, title: str | None = None) -> str | None:
     """Extract all archive sets below ``folder``; returns the folder with the extracted files (or None)."""
     if not os.path.isdir(folder):
         return None
-    archives = first_volumes(folder)
+    archives = first_volumes(folder, skip_samples=skip_samples, title=title)
     if not archives:
         return None
     dest = os.path.join(folder, UNPACK_DIR)

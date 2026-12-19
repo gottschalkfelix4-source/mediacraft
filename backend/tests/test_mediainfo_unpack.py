@@ -35,6 +35,13 @@ def test_apply_flags_mislabelled_release():
     assert mf.media_info["probed"] is True
 
 
+def test_unreadable_duration_does_not_break_sample_check(monkeypatch):
+    monkeypatch.setattr(mediainfo, "tool", lambda: "ffprobe")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess(
+        args, 0, stdout=b'{"format":{"duration":"N/A"},"streams":[{"codec_type":"video","width":1280}]}'))
+    assert mediainfo.probe("unknown.mkv") is None
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="ffmpeg nicht installiert")
 def test_ffprobe_real_file(tmp_root):
     out = tmp_root / "probe.mkv"
@@ -54,6 +61,7 @@ def test_first_volumes_and_zip_unpack(tmp_root):
         (d / n).write_bytes(b"x")
     names = sorted(p.split("\\")[-1].split("/")[-1] for p in unpack.first_volumes(str(d)))
     assert names == ["film.part01.rar", "other.rar", "x.7z.001"]
+    assert str(d / "sample.rar") in unpack.first_volumes(str(d), skip_samples=False)
 
     z = tmp_root / "dl" / "Zipped"
     z.mkdir()

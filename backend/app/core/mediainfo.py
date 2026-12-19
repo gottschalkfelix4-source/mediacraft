@@ -120,10 +120,10 @@ def probe(path: str, timeout: int = 120) -> Optional[dict]:
     try:
         out = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
         data = json.loads(out.stdout or b"{}")
-    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        info = _from_ffprobe(data) if t == "ffprobe" else _from_mediainfo(data)
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, OverflowError) as e:
         log.warning("Mediainfo für %s nicht lesbar: %s", path, e)
         return None
-    info = _from_ffprobe(data) if t == "ffprobe" else _from_mediainfo(data)
     if not info["width"] and not info["audio_tracks"]:
         return None
     info["resolution"] = _resolution(info["width"], info["height"])

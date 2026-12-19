@@ -62,8 +62,9 @@ def _wait_for_replacement(f):
     return utcnow() - datetime.fromisoformat(since) < timedelta(hours=12)
 
 
-def _candidates(folder):
-    return [p for p in video_files(folder)
+def _candidates(db, target):
+    limit = settings_mod.get(db, "media").get("sample_max_mb", 150)
+    return [p for p in video_files(target.path, limit, title=target.title)
             if not re.search(r"(?i)[._ -](tmp|temp|partial|part|working|incomplete)\.", os.path.basename(p))]
 
 
@@ -73,7 +74,7 @@ def scan_movie(db: Session, movie: Movie) -> dict:
         f = movie.file
         if _refresh_file(db, f, f.path):
             return res
-        candidates = _candidates(movie.path) if movie.path and os.path.isdir(movie.path) else []
+        candidates = _candidates(db, movie) if movie.path and os.path.isdir(movie.path) else []
         if len(candidates) == 1 and _refresh_file(db, f, candidates[0]):
             return res
         if _wait_for_replacement(f) or not os.path.isdir(movie.root_folder):
@@ -84,7 +85,7 @@ def scan_movie(db: Session, movie: Movie) -> dict:
         db.delete(f)
         res["unlinked"] += 1
     if not movie.file_id and movie.path and os.path.isdir(movie.path):
-        files = _candidates(movie.path)
+        files = _candidates(db, movie)
         if files:
             src = max(files, key=os.path.getsize)
             p = parse_path(src)
@@ -108,7 +109,7 @@ def scan_series(db: Session, series: Series) -> dict:
     missing = {fid: f for fid, f in files.items() if not _refresh_file(db, f, f.path)}
     known = {os.path.normcase(f.path) for f in files.values()}
     profile = db.get(QualityProfile, series.quality_profile_id)
-    candidates = _candidates(series.path) if series.path and os.path.isdir(series.path) else []
+    candidates = _candidates(db, series) if series.path and os.path.isdir(series.path) else []
     matched = {}
     replacements = defaultdict(list)
     for path in candidates:
